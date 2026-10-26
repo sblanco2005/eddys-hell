@@ -517,3 +517,19 @@ body:not(.has-bnav) .save-bar { bottom: 0; padding-bottom: calc(10px + var(--saf
 .ss-sess-tools { display: flex; flex-wrap: wrap; gap: 8px; justify-content: center; margin: 4px 0; }
 .ss-sess-tools .ss-link { font-size: 1rem; min-height: 44px; }
 .ss-block .ss-sess-tools .ss-link.on { border: 2px solid var(--ss); color: var(--text); background: color-mix(in srgb, var(--ss) 18%, transparent); }
+
+/* p24: Hit it — coach notes stay pinned under the session header through every move (compact; tap Show all to expand). */
+.coach-card.sess-sticky {
+  position: -webkit-sticky; position: sticky; top: env(safe-area-inset-top, 0px); z-index: 6;
+  margin: 0; padding: 10px 12px; background: var(--bg-elev, #121820);
+  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.45);
+}
+.coach-card.sess-sticky.new { box-shadow: inset 3px 0 0 var(--accent), 0 6px 16px rgba(0, 0, 0, 0.45); }
+.coach-shead { display: flex; align-items: center; gap: 8px; min-height: 28px; }
+.coach-stitle { font-size: 0.9rem; font-weight: 700; white-space: nowrap; }
+.coach-sdate { font-size: 0.78rem; color: var(--text-dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.coach-sbtn { margin-left: auto; flex-shrink: 0; appearance: none; border: 1px solid var(--border); background: transparent; color: var(--text); font: inherit; font-size: 0.82rem; font-weight: 600; padding: 5px 10px; border-radius: 999px; min-height: 30px; }
+.coach-tips { list-style: none; margin: 4px 0 0; padding: 0; display: grid; gap: 2px; }
+.coach-tips li { font-size: 1rem; font-weight: 600; line-height: 1.35; color: var(--text); overflow-wrap: anywhere; }
+.coach-preview { margin: 4px 0 0; font-size: 0.92rem; line-height: 1.35; color: var(--text); display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; }
+.coach-card.sess-sticky .coach-full { margin-top: 6px; max-height: 45vh; overflow-y: auto; -webkit-overflow-scrolling: touch; overscroll-behavior: contain; font-size: 0.95rem; }

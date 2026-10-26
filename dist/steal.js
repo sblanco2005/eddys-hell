@@ -1503,7 +1503,7 @@
         </div>
         <div class="sess-head-actions"><button type="button" class="btn ghost btn-sm sess-discard" data-act="sess-discard">✕ Discard</button><button type="button" class="btn ghost btn-sm" data-act="sess-finish">Finish</button></div>
       </header>
-      ${HOOKS.coachCard && sess.workoutId ? HOOKS.coachCard(sess.workoutId) : ""}
+      ${HOOKS.coachCardSession && sess.workoutId ? HOOKS.coachCardSession(sess.workoutId, ex.name) : HOOKS.coachCard && sess.workoutId ? HOOKS.coachCard(sess.workoutId) : ""}
       ${HOOKS.logAfterBanner ? HOOKS.logAfterBanner(sess) : ""}
       ${
         kind === "lift" || (run && exs.slice(run.start, run.end + 1).some((m) => kindOf(m) === "lift"))
@@ -3227,6 +3227,88 @@
           ${long ? `<button type="button" class="btn ghost btn-sm coach-more" data-act="coach-toggle" data-id="${esc(n.id)}">${open ? "Show less" : "Show all"}</button>` : ""}
         </section>`;
     };
+    // p24: Hit it — compact, sticky coach notes that follow you through every move.
+    // Per-move tip: pick the note line(s) that name the current exercise (fuzzy, by distinctive movement tokens).
+    const MOVE_GROUPS = [
+      ["bss", /\b(bss|bulgarian|split[- ]?squats?)\b/],
+      ["frontsq", /\bfront squats?\b/],
+      ["hacksq", /\bhack squats?\b/],
+      ["goblet", /\bgoblet\b/],
+      ["squat", /\bsquats?\b/, ["bss", "frontsq", "hacksq", "goblet"]],
+      ["rdl", /\b(rdls?|romanian|stiff[- ]?legg?(ed)?|sldl)\b/],
+      ["sumo", /\bsumo\b/],
+      ["dl", /\b(deadlifts?|dls?)\b/, ["rdl", "sumo"]],
+      ["thrust", /\b(hip[- ]?thrusts?|thrusts?|glute bridges?)\b/],
+      ["calf", /\b(calf|calves)\b/],
+      ["incline", /\bincline\b/],
+      ["decline", /\bdecline\b/],
+      ["bench", /\bbench(ing)?\b/, ["incline", "decline"]],
+      ["ohp", /\b(ohp|overhead press|shoulder press|military press|arnold press)\b/],
+      ["legpress", /\bleg press\b/],
+      ["legext", /\b(leg )?extensions?\b/],
+      ["legcurl", /\b((leg|ham(string)?|lying|seated) curls?|nordics?)\b/],
+      ["curl", /\bcurls?\b/, ["legcurl"]],
+      ["lunge", /\blunges?\b/],
+      ["stepup", /\bstep[- ]?ups?\b/],
+      ["pulldown", /\b(pull[- ]?downs?|lat pull)\b/],
+      ["pullup", /\b(pull[- ]?ups?|chin[- ]?ups?)\b/],
+      ["facepull", /\bface pulls?\b/],
+      ["row", /\brows?\b/],
+      ["dip", /\bdips?\b/],
+      ["tri", /\b(triceps?|pushdowns?|push[- ]downs?|skull ?crushers?)\b/],
+      ["lateral", /\b(lateral|side) raises?\b|\blat raises?\b/],
+      ["fly", /\b(fly|flys|flyes|flies|pec deck)\b/],
+      ["pushup", /\bpush[- ]?ups?\b/],
+      ["goodam", /\bgood ?mornings?\b/],
+      ["carry", /\b(farmers?|carry|carries)\b/],
+      ["plank", /\bplanks?\b/],
+    ];
+    const GENERIC = new Set(["barbell", "dumbbell", "dumbbells", "cable", "machine", "seated", "standing", "single", "with", "each", "side", "weighted", "assisted", "smith", "back", "press", "raise", "raises", "lying"]);
+    const groupsOf = (txt) => {
+      const t = norm(txt);
+      return new Set(MOVE_GROUPS.filter((g) => g[1].test(t)).map((g) => g[0]));
+    };
+    const cleanLine = (l) => String(l || "").replace(/^\s*(?:[-*•–·]|\d+[.)])\s*/, "").replace(/\*\*/g, "").trim();
+    function tipFor(text, moveName) {
+      if (!moveName) return [];
+      const mg = groupsOf(moveName);
+      // keep only the most specific groups for the move (Romanian deadlift → rdl, not dl)
+      const own = MOVE_GROUPS.filter((g) => mg.has(g[0]) && !(g[2] || []).some((c) => mg.has(c)));
+      const words = norm(moveName).split(/[^a-z0-9]+/).filter((w) => w.length >= 4 && !GENERIC.has(w));
+      const lines = String(text || "").split("\n").map(cleanLine).filter((l) => l && l.length <= 200);
+      const hits = lines.filter((l) => {
+        const lt = norm(l);
+        if (own.length) {
+          const lg = groupsOf(lt);
+          // line must name the move's movement, and not a more specific variant the move isn't (back squat ≠ Bulgarian split squat)
+          return own.some((g) => lg.has(g[0]) && !(g[2] || []).some((c) => lg.has(c) && !mg.has(c)));
+        }
+        return words.some((w) => new RegExp("\\b" + w.replace(/[^a-z0-9]/g, "") + "\\b").test(lt));
+      });
+      return hits.slice(0, 2);
+    }
+    HOOKS.coachTipFor = tipFor; // exposed for quick checks
+    HOOKS.coachCardSession = (wid, moveName) => {
+      const ns = notesFor(wid);
+      if (!ns.length) return "";
+      const n = ns[0];
+      const isNew = !n.readAt;
+      markRead(wid);
+      const full = String(n.text || "").trim();
+      const open = !!S.coachOpen[n.id];
+      const tips = tipFor(full, moveName);
+      const title = n.kind === "plan" ? "Coach · plan" : n.kind === "session" ? "Coach · after session" : "Coach notes";
+      const inner = open
+        ? `<div class="coach-text coach-full">${body(full)}</div>`
+        : tips.length
+        ? `<ul class="coach-tips" aria-label="Coach tip for ${esc(moveName)}">${tips.map((t) => `<li>${body(t)}</li>`).join("")}</ul>`
+        : `<p class="coach-preview">${esc(full.split("\n").map(cleanLine).filter(Boolean).join(" · "))}</p>`;
+      return `<section class="coach-card sess-sticky${isNew ? " new" : ""}${open ? " open" : ""}" aria-label="Coach notes from Arni">
+          <div class="coach-shead"><span class="coach-stitle">${esc(title)}</span>${isNew ? `<span class="coach-new">New</span>` : ""}<span class="coach-sdate">${esc(when(n.createdAt))}</span>
+            <button type="button" class="coach-sbtn" data-act="coach-toggle" data-id="${esc(n.id)}" aria-expanded="${open}">${open ? "Less" : "Show all"}</button></div>
+          ${inner}
+        </section>`;
+    };
     HOOKS.coachHistory = (wid) => {
       const ns = notesFor(wid);
       if (!ns.length) return "";
@@ -3334,7 +3416,7 @@
         </div>
         <button type="button" class="btn ghost btn-sm sess-discard" data-act="sess-discard">✕ Discard</button>
       </header>
-      ${HOOKS.coachCard && sess.workoutId ? HOOKS.coachCard(sess.workoutId) : ""}
+      ${HOOKS.coachCardSession && sess.workoutId ? HOOKS.coachCardSession(sess.workoutId, null) : HOOKS.coachCard && sess.workoutId ? HOOKS.coachCard(sess.workoutId) : ""}
       <p class="la-banner-sub">Just train. When you're done, tap <strong>Finish &amp; log after</strong> and type, dictate, or snap your AlphaFit screen.</p>
       ${circ ? `<div class="circ-tracker"><p class="circ-round">${done ? `All ${circ.rounds} rounds done` : `Round ${rnd} of ${circ.rounds}`}</p>
           <div class="circ-dots">${Array.from({ length: circ.rounds }, (_, k) => `<span class="circ-dot${k + 1 < rnd ? " on" : k + 1 === rnd ? " cur" : ""}"></span>`).join("")}</div>
