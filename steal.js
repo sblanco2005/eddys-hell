@@ -1256,6 +1256,15 @@
 
   function startSession(w, workoutId) {
     if (!w || !w.exercises || !w.exercises.length) return;
+    // p25: Arni's coach targets (e.g. Pushdown 3x10) become the plan's sets/reps → Hit it prefill
+    if (workoutId && HOOKS.applyCoachTargets) {
+      const saved = S.workouts.find((x) => x.id === workoutId);
+      if (saved && HOOKS.applyCoachTargets(saved)) Store.saveWorkout(saved, S.workouts).catch((err) => console.warn("[coach] targets save failed", err));
+      if (saved && w !== saved && w.coachRepsFrom !== saved.coachRepsFrom) {
+        w = { ...w, id: workoutId, exercises: w.exercises.map((e) => ({ ...e })) };
+        HOOKS.applyCoachTargets(w);
+      }
+    }
     const circ = w.structure && w.structure.type === "circuit" ? { ...w.structure, rounds: Math.max(1, Math.min(20, Number(w.structure.rounds) || 1)) } : null;
     if (circ) {
       // p18: circuit = one big alternating group → logger goes move by move, round by round; rest after each round.
@@ -1267,6 +1276,7 @@
     const sess = {
       id: uuid(),
       workoutId: workoutId || null,
+      coachRepsFrom: (w && w.coachRepsFrom) || undefined,
       name: (w.name || "").trim() || "My workout",
       startedAt: new Date().toISOString(),
       finishedAt: null,
@@ -1302,6 +1312,7 @@
     }
     if (!workoutId) sess.draft = { name: sess.name, notes: (w && w.notes) || "", exercises: w.exercises, structure: circ || null };
     S.active = sess;
+    S.leaveAsk = null;
     S.sessIdx = 0;
     S.rest = null;
     S.view = "session";
@@ -1698,6 +1709,82 @@
   const setTxt = (st, unit) =>
     st.t != null ? mmss(st.t) : st.w != null ? `${st.w ? fmtNum(st.w) + unit + (st.equip === "dumbbell" ? " DBs" : "") : "BW"}${st.ps != null ? ` (${fmtNum(st.ps)}${st.psUnit && st.psUnit !== unit ? " " + st.psUnit : ""}/side)` : ""} × ${st.r}` : `${st.r} reps`;
 
+  // ——— p25: leaving a move with unlogged sets ———
+  /** Planned (non-added) sets not logged yet on the current move — or the whole superset round group. */
+  function unloggedHere(sess, from) {
+    const i0 = from == null ? Math.min(S.sessIdx, sess.exercises.length - 1) : from;
+    const r = ssRunAt(sess.exercises, i0);
+    const out = [];
+    for (let i = r ? r.start : i0; i <= (r ? r.end : i0); i++) {
+      const ex = sess.exercises[i];
+      if (!ex) continue;
+      for (const l of ex.logs || []) if (!l.done && !l.extra) out.push({ ex, l });
+    }
+    return out;
+  }
+  /** Mark those sets done with what's filled in (same bookkeeping as the Log button, no rest timer). */
+  function logRemaining(sess, from) {
+    const left = [];
+    for (const { ex, l } of unloggedHere(sess, from)) {
+      const kind = kindOf(ex);
+      const ok = kind === "time" ? l.timeSeconds > 0 : l.reps > 0;
+      if (!ok) {
+        left.push({ ex, l });
+        continue;
+      }
+      l.done = true;
+      if (kind === "lift") {
+        l.unit = sess.unit;
+        l.equip = equipOf(ex);
+        if (isBarbellEx(ex) && l.weightLb > 0 && sideOf(l, ex, sess.unit) != null) {
+          l.perSide = sideOf(l, ex, sess.unit);
+          l.barLb = barLbOf(ex);
+        }
+      }
+      if (!isBarbellEx(ex)) {
+        delete l.perSide;
+        delete l.barLb;
+      }
+    }
+    return { left };
+  }
+  function sessNav(sess, dir) {
+    const r0 = ssRunAt(sess.exercises, S.sessIdx);
+    if (dir > 0) S.sessIdx = Math.min(sess.exercises.length - 1, (r0 ? r0.end : S.sessIdx) + 1);
+    else {
+      const p = Math.max(0, (r0 ? r0.start : S.sessIdx) - 1);
+      const r1 = ssRunAt(sess.exercises, p);
+      S.sessIdx = r1 ? r1.start : p;
+    }
+    S.rest = null;
+    persistActive();
+    render();
+    window.scrollTo(0, 0);
+    return true;
+  }
+  function renderLeaveModal() {
+    const sess = S.active;
+    const ask = S.leaveAsk;
+    if (!sess || !ask) return "";
+    const n = ask.count;
+    const what = ask.names.length > 1 ? ask.names.join(" + ") : ask.names[0] || "this move";
+    const to = ask.dir > 0 ? "next move" : "previous move";
+    return `
+      <div class="eh-modal fin-modal leave-modal" role="dialog" aria-modal="true" aria-labelledby="leave-title">
+        <div class="eh-modal-backdrop" data-act="leave-stay"></div>
+        <div class="eh-modal-card fin-card">
+          <p class="steal-kicker">Not logged yet</p>
+          <h3 id="leave-title" class="fin-title">${n} set${n === 1 ? "" : "s"} of ${esc(what)} ${n === 1 ? "isn't" : "aren't"} logged</h3>
+          <p class="hint">Log ${n === 1 ? "it" : "them"} with the weight and reps filled in, or go back and finish ${n === 1 ? "it" : "them"}.</p>
+          <div class="fin-actions">
+            <button type="button" class="btn accent wide-btn" data-act="leave-log">Log ${n === 1 ? "it" : `all ${n}`} &amp; go to ${to}</button>
+            <button type="button" class="btn secondary wide-btn" data-act="leave-stay">Go back to ${esc(ask.names.length > 1 ? "these moves" : what)}</button>
+            <button type="button" class="btn ghost wide-btn" data-act="leave-go">Skip ${n === 1 ? "it" : "them"} · go to ${to}</button>
+          </div>
+        </div>
+      </div>`;
+  }
+
   function renderFinishModal() {
     const sess = S.active;
     if (!sess || !S.finishOpen) return "";
@@ -1977,7 +2064,7 @@
             <span><button type="button" class="btn ghost btn-sm" data-act="draft-discard">Discard</button>
             <button type="button" class="btn accent btn-sm" data-act="draft-continue">Continue editing</button></span></div>`
         : ""),
-    renderView: (v) => (v === "session" && S.active ? renderSession() + renderFinishModal() : v === "history" && S.historyFor ? renderHistory() : ""),
+    renderView: (v) => (v === "session" && S.active ? renderSession() + renderFinishModal() + renderLeaveModal() : v === "history" && S.historyFor ? renderHistory() : ""),
     async afterLoad() {
       const a = Store.readLocal("active", null);
       if (a && Array.isArray(a.exercises) && !a.finishedAt) {
@@ -2134,25 +2221,39 @@
         case "ss-focus":
           S.sessIdx = Number(el.dataset.i) || 0;
           break;
-        case "sess-prev": {
-          const r0 = ssRunAt(sess.exercises, S.sessIdx);
-          const p = Math.max(0, (r0 ? r0.start : S.sessIdx) - 1);
-          const r1 = ssRunAt(sess.exercises, p);
-          S.sessIdx = r1 ? r1.start : p;
-          S.rest = null;
-          persistActive();
-          render();
-          window.scrollTo(0, 0);
+        case "leave-stay":
+          S.leaveAsk = null;
+          rerenderKeep();
           return true;
+        case "leave-log":
+        case "leave-go": {
+          const ask = S.leaveAsk;
+          S.leaveAsk = null;
+          if (!ask) return true;
+          if (act === "leave-log") {
+            const { left } = logRemaining(sess, ask.from);
+            if (left.length) {
+              // a set with nothing filled in can't be logged — stay so he can fill it
+              persistActive();
+              rerenderKeep();
+              toast(`Fill in ${left.map((x) => `${x.ex.name} set ${x.l.set}`).join(", ")} first`, "err");
+              return true;
+            }
+            toast(`Logged ${ask.count} set${ask.count === 1 ? "" : "s"}`, "ok");
+          }
+          return sessNav(sess, ask.dir);
         }
+        case "sess-prev":
         case "sess-next": {
-          const r0 = ssRunAt(sess.exercises, S.sessIdx);
-          S.sessIdx = Math.min(sess.exercises.length - 1, (r0 ? r0.end : S.sessIdx) + 1);
-          S.rest = null;
-          persistActive();
-          render();
-          window.scrollTo(0, 0);
-          return true;
+          // p25: moving on with unlogged sets → ask: log them, or stay and finish them
+          const dir = act === "sess-next" ? 1 : -1;
+          const un = unloggedHere(sess);
+          if (un.length) {
+            S.leaveAsk = { dir, from: S.sessIdx, count: un.length, names: [...new Set(un.map((x) => x.ex.name))] };
+            rerenderKeep();
+            return true;
+          }
+          return sessNav(sess, dir);
         }
         case "unit":
           sess.unit = el.dataset.unit === "kg" ? "kg" : "lb";
@@ -3154,6 +3255,7 @@
         const list = await Store.loadCoachNotes();
         if (JSON.stringify(list.map((n) => [n.id, n.readAt])) !== JSON.stringify(S.coachNotes.map((n) => [n.id, n.readAt])) || list.length !== S.coachNotes.length) {
           S.coachNotes = list;
+          syncCoachTargets();
           render();
         }
       } catch (err) {
@@ -3243,7 +3345,7 @@
       ["incline", /\bincline\b/],
       ["decline", /\bdecline\b/],
       ["bench", /\bbench(ing)?\b/, ["incline", "decline"]],
-      ["ohp", /\b(ohp|overhead press|shoulder press|military press|arnold press)\b/],
+      ["ohp", /\b(ohp|overhead press|shoulder press|military press|arnold press|standing (?:bb |barbell |db |dumbbell )?press)\b/],
       ["legpress", /\bleg press\b/],
       ["legext", /\b(leg )?extensions?\b/],
       ["legcurl", /\b((leg|ham(string)?|lying|seated) curls?|nordics?)\b/],
@@ -3256,7 +3358,7 @@
       ["row", /\brows?\b/],
       ["dip", /\bdips?\b/],
       ["tri", /\b(triceps?|pushdowns?|push[- ]downs?|skull ?crushers?)\b/],
-      ["lateral", /\b(lateral|side) raises?\b|\blat raises?\b/],
+      ["lateral", /\b(lateral|side) raises?\b|\blat raises?\b|\blaterals\b/],
       ["fly", /\b(fly|flys|flyes|flies|pec deck)\b/],
       ["pushup", /\bpush[- ]?ups?\b/],
       ["goodam", /\bgood ?mornings?\b/],
@@ -3269,24 +3371,133 @@
       return new Set(MOVE_GROUPS.filter((g) => g[1].test(t)).map((g) => g[0]));
     };
     const cleanLine = (l) => String(l || "").replace(/^\s*(?:[-*•–·]|\d+[.)])\s*/, "").replace(/\*\*/g, "").trim();
-    function tipFor(text, moveName) {
-      if (!moveName) return [];
+    /** Does a note line (or label) name this move? Movement groups first (back squat ≠ Bulgarian split squat), then distinctive words. */
+    function moveMatcher(moveName) {
       const mg = groupsOf(moveName);
       // keep only the most specific groups for the move (Romanian deadlift → rdl, not dl)
       const own = MOVE_GROUPS.filter((g) => mg.has(g[0]) && !(g[2] || []).some((c) => mg.has(c)));
       const words = norm(moveName).split(/[^a-z0-9]+/).filter((w) => w.length >= 4 && !GENERIC.has(w));
-      const lines = String(text || "").split("\n").map(cleanLine).filter((l) => l && l.length <= 200);
-      const hits = lines.filter((l) => {
+      return (l) => {
         const lt = norm(l);
         if (own.length) {
           const lg = groupsOf(lt);
-          // line must name the move's movement, and not a more specific variant the move isn't (back squat ≠ Bulgarian split squat)
+          // line must name the move's movement, and not a more specific variant the move isn't
           return own.some((g) => lg.has(g[0]) && !(g[2] || []).some((c) => lg.has(c) && !mg.has(c)));
         }
         return words.some((w) => new RegExp("\\b" + w.replace(/[^a-z0-9]/g, "") + "\\b").test(lt));
-      });
-      return hits.slice(0, 2);
+      };
     }
+    function tipFor(text, moveName) {
+      if (!moveName) return [];
+      const hit = moveMatcher(moveName);
+      const lines = String(text || "").split("\n").map(cleanLine).filter((l) => l && l.length <= 200);
+      return lines.filter(hit).slice(0, 2);
+    }
+    // p25: Arni's per-move targets → Hit it reps prefill (and the saved plan's sets/reps).
+    // Bullet style: "Name: 4x5 @ …", "3x8-10", "cable 20x15 or DB 3x12-15". Ranges prefill the lower number.
+    const NXR = /(?:\b(cables?|db|dbs|dumbbells?|bb|barbell|machine)\s+)?\b(\d{1,2})\s*[x×]\s*(\d{1,3})(?:\s*[-–]\s*\d{1,3})?\b/gi;
+    function parseTargets(text) {
+      const out = [];
+      for (const raw of String(text || "").split("\n")) {
+        const l = cleanLine(raw);
+        const c = l.indexOf(":");
+        if (c <= 0 || c > 60) continue;
+        const label = l.slice(0, c).trim();
+        const rest = l.slice(c + 1);
+        if (/^(general|notes?|coach notes?)\b/i.test(label)) continue;
+        const segs = [];
+        let m;
+        NXR.lastIndex = 0;
+        while ((m = NXR.exec(rest))) {
+          const q = (m[1] || "").toLowerCase();
+          const equip = /^cable/.test(q) ? "cable" : /^(db|dumbbell)/.test(q) ? "dumbbell" : /^(bb|barbell)/.test(q) ? "barbell" : q ? q : null;
+          const sets = Number(m[2]);
+          const reps = Number(m[3]);
+          if (!(reps >= 1 && reps <= 50)) continue;
+          // "cable 20x15" reads as 20 lb × 15 — only 1–8 counts as a set count
+          segs.push({ equip, sets: sets >= 1 && sets <= 8 ? sets : null, reps });
+        }
+        if (segs.length) out.push({ label, segs });
+      }
+      return out;
+    }
+    const exEquip = (ex) => {
+      const e = String((ex && (ex.equip || ex.equipment)) || "").toLowerCase();
+      const n = norm(ex && ex.name);
+      if (/cable/.test(e) || /\bcable/.test(n)) return "cable";
+      if (/dumbbell/.test(e) || /\b(db|dumbbells?)\b/.test(n)) return "dumbbell";
+      if (/barbell/.test(e) || /\b(bb|barbell)\b/.test(n)) return "barbell";
+      return e || null;
+    };
+    function targetNote(wid) {
+      const ns = notesFor(wid);
+      return ns.find((n) => n.kind === "plan") || ns[0] || null;
+    }
+    /** { sets|null, reps, noteId, label } for this move from the latest plan note (else newest note), or null. */
+    function coachRepsFor(wid, ex) {
+      const name = typeof ex === "string" ? ex : ex && ex.name;
+      if (!wid || !name) return null;
+      const n = targetNote(wid);
+      if (!n) return null;
+      const hit = moveMatcher(name);
+      const nn = norm(name);
+      const t = parseTargets(n.text).find((x) => hit(x.label) || (x.label.length >= 4 && nn.includes(norm(x.label))));
+      if (!t) return null;
+      const eq = typeof ex === "string" ? null : exEquip(ex);
+      const seg = (eq && t.segs.find((g) => g.equip === eq)) || t.segs.find((g) => !g.equip) || t.segs[0];
+      return { sets: seg.sets, reps: seg.reps, noteId: n.id, label: t.label };
+    }
+    /** Write Arni's targets into a workout's lift moves once per note (later edits of his are kept). Returns true if changed. */
+    function applyCoachTargets(w) {
+      if (!w || !w.id || !Array.isArray(w.exercises)) return false;
+      const n = targetNote(w.id);
+      if (!n || w.coachRepsFrom === n.id) return false;
+      for (const ex of w.exercises) {
+        if (editKind(ex) !== "lift") continue;
+        const t = coachRepsFor(w.id, ex);
+        if (!t) continue;
+        ex.reps = String(t.reps);
+        if (t.sets) ex.sets = t.sets;
+      }
+      w.coachRepsFrom = n.id; // saved even when nothing changed, so his later edits win
+      return true;
+    }
+    /** Open Hit it session for this workout: untouched (not logged, not added, still at the old prefill) sets take the coach reps. */
+    function applyCoachToActive() {
+      const a = S.active;
+      if (!a || !a.workoutId) return false;
+      const n = targetNote(a.workoutId);
+      if (!n || a.coachRepsFrom === n.id) return false;
+      let changed = false;
+      for (const ex of a.exercises || []) {
+        if (editKind(ex) !== "lift") continue;
+        const t = coachRepsFor(a.workoutId, ex);
+        if (!t) continue;
+        const old = migrateReps(ex.reps);
+        for (const l of ex.logs || []) if (!l.done && !l.extra && (l.reps === old || l.reps === DEFAULT_REPS) && l.reps !== t.reps) (l.reps = t.reps), (changed = true);
+        ex.reps = String(t.reps);
+      }
+      a.coachRepsFrom = n.id;
+      return changed;
+    }
+    function syncCoachTargets() {
+      let any = false;
+      for (const w of S.workouts || []) {
+        if (applyCoachTargets(w)) {
+          any = true;
+          Store.saveWorkout(w, S.workouts).catch((err) => console.warn("[coach] targets save failed", err));
+        }
+      }
+      if (applyCoachToActive()) {
+        any = true;
+        persistActive();
+      }
+      return any;
+    }
+    HOOKS.coachRepsFor = coachRepsFor;
+    HOOKS.coachParseTargets = parseTargets;
+    HOOKS.applyCoachTargets = applyCoachTargets;
+    HOOKS.syncCoachTargets = syncCoachTargets;
     HOOKS.coachTipFor = tipFor; // exposed for quick checks
     HOOKS.coachCardSession = (wid, moveName) => {
       const ns = notesFor(wid);
@@ -3333,6 +3544,7 @@
       try {
         S.coachNotes = await Store.loadCoachNotes();
         lastFetch = Date.now();
+        if (syncCoachTargets() && typeof render === "function") render();
       } catch (err) {
         console.warn("[coach] load failed", err);
       }
