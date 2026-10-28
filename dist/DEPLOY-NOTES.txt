@@ -555,3 +555,10 @@ Passkeys are per-domain: register Face ID separately on prod.
 - p23 editor: Save changes enables live on typed edits (target/setup/weight/name); cardio pieces at different targets aren't
   flagged as duplicates (600 ≡ 600m); remove-routine confirm disarms on any other tap/typing.
 - Hosting only — no functions/rules changes. No user data changed.
+
+## 2026-10-28 ~6:00 AM ET — promote p24 + p25 to prod (build prod-steal-20261028a, PROD hosting only; beta stays on 20261027-steal-p25-coachreps, same code)
+- p24 Hit it: coach notes sticky under session header on every move (compact card, per-move tip via fuzzy movement match,
+  2-line preview fallback, Show all expands; log-after session too).
+- p25 Hit it: reps/sets prefill from Arni's latest coach-note targets per move (e.g. Bench 4x5, Pushdown 3x10; ranges → lower end;
+  cable vs DB segments); leaving a move with unlogged planned sets asks Log them & go / Go back / Skip.
+- Hosting only via REST (deploy-stable-rest / SITE=eddy-s-hell) — no functions/rules changes. No user data changed.
