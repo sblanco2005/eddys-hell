@@ -129,13 +129,18 @@ async function list(token) {
       id: q.id, type: "logParse", uid: q.uid, name: q.name, sessionId: q.sessionId, workoutId: q.workoutId,
       text: q.text || "", photoPath: q.photoPath || null, photoFile, sendToTrainer: q.sendToTrainer !== false,
       structure: q.structure || null,
-      plannedMoves: q.plannedMoves || [], startedAt: q.startedAt || null, finishedAt: q.finishedAt || null, createdAt: q.createdAt || null,
+      plannedMoves: q.plannedMoves || [], routineText: routineOf(q), startedAt: q.startedAt || null, finishedAt: q.finishedAt || null, createdAt: q.createdAt || null,
       next: `node scripts/log-parse.mjs apply --id ${q.id} --json-file /workspace/logparse/${q.id}.json`,
     });
   }
   console.log(JSON.stringify(out, null, 2));
 }
 
+/** p26: the planned routine (every move + target + setup) the app attached; older items → built from plannedMoves. */
+function routineOf(q) {
+  if (Array.isArray(q.routineText) && q.routineText.length) return q.routineText;
+  return (q.plannedMoves || []).map((m) => `${m.name}: ${m.sets > 1 ? `${m.sets} × ` : ""}${/^\d+$/.test(String(m.target || "")) && Number(m.target) >= 100 ? `${m.target}m` : m.target || ""}${m.setup ? ` — ${m.setup}` : ""}`);
+}
 function toSec(t) {
   if (t == null || t === "") return null;
   if (typeof t === "number") return t >= 0 && t < 86400 ? Math.round(t) : NaN;
@@ -285,7 +290,7 @@ async function apply(token, a) {
     source: "logAfter", workoutName: name, startedAt, finishedAt, durationMin, unit: sess.unit || "lb",
     ...(parsed.structure === "circuit" ? { structure: { type: "circuit", rounds: parsed.roundCount }, rounds: parsed.rounds } : {}),
     moves: parsed.moves.map((m) => ({ name: m.name, kind: "cardio", notes: m.notes, sets: m.rounds.map((r) => ({ ...r })) })),
-    movesText: parsed.movesText, supersets: [], totalSets: parsed.roundCount, loggedSetCount: parsed.roundCount, totalVolume: 0,
+    movesText: parsed.movesText, routineText: routineOf(q), supersets: [], totalSets: parsed.roundCount, loggedSetCount: parsed.roundCount, totalVolume: 0,
     ...(parsed.note || sess.note ? { note: [sess.note, parsed.note].filter(Boolean).join(" — ") } : {}),
   };
   const result = { ok: true, dryRun: !!a.dryRun, id, uid, sessionId: sid, workoutId: sess.workoutId || null, name, sessionPath: sessPath, parsed, sendToTrainer };

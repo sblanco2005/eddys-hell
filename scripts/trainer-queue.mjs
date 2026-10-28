@@ -8,6 +8,7 @@
  *     → prints a JSON array of pending items ({id, type, workoutId, sessionId, ...doc}; type 'plan'|'session', missing → 'session') oldest first, or NONE (exit 0)
  *     p15: pending type 'logParse' items come LAST with relay:false + handTo:'parent' — never relay/mark them; hand to the parent
  *     (node scripts/log-parse.mjs list / apply). Their parsed result is re-queued here as a normal 'session' item (id la-<logParseId>).
+ *     p26: every item gets summary.relayText — the ready-to-send lines (sessions: done sets + "Full routine:" with setup; plans: routine with setup; note last).
  *   node scripts/trainer-queue.mjs mark <id> sent|failed [reason...]
  *     → trainerQueue/<id>: status, sentAt (ISO), reason (if given), updatedAt
  *       and users/{uid}/sessions/{sid} (from sessionPath): trainerStatus, trainerSentAt
@@ -83,7 +84,7 @@ async function list(token) {
 /** Relay-facing formatting: each move's `name` becomes its `label` when present
  * (e.g. "Chest-supported dumbbell row (swapped from Barbell row)"); the raw name stays in `moveName`.
  * Also adds summary.movesText: one ready-to-send line per move. */
-export function relayFormat(item) {
+function relayFormat0(item) {
   const sum = item && item.summary;
   if (!sum || !Array.isArray(sum.moves)) return item;
   sum.moves = sum.moves.map((m) => ({ ...m, moveName: m.name, name: m.label || m.name }));
@@ -117,6 +118,21 @@ export function relayFormat(item) {
   return item;
 }
 
+
+/** p26: summary.relayText = the ready-to-send lines. Sessions: what he did + "Full routine:" (every planned move with
+ * target + setup, from summary.routineText). Plans: the routine lines (setup included). Note is extra, never instead. */
+export function relayFormat(item) {
+  relayFormat0(item);
+  const sum = item && item.summary;
+  if (!sum) return item;
+  const did = Array.isArray(sum.movesText) ? sum.movesText : [];
+  const plan = Array.isArray(sum.routineText) ? sum.routineText : [];
+  const lines = item.type === "plan" ? [...did] : [...did, ...(plan.length ? ["", "Full routine:", ...plan] : [])];
+  if (sum.unloggedMoves && sum.unloggedMoves.length) lines.push("", `Not logged: ${sum.unloggedMoves.join(", ")}`);
+  if (sum.note) lines.push("", `Note: ${sum.note}`);
+  sum.relayText = lines;
+  return item;
+}
 /** workoutId / sessionId for mapping Arni's reply back (scripts/coach-note.mjs --queue <id>). */
 function ids(d) {
   const tail = (p, k) => (typeof p === "string" && p.split("/")[2] === k ? p.split("/")[3] : null);
