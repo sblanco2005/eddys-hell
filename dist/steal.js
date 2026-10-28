@@ -1512,7 +1512,7 @@
           <p class="steal-kicker">${doneMoves}/${exs.length} · <span class="mono" id="sess-clock">${fmtDur(Date.now() - new Date(sess.startedAt).getTime())}</span></p>
           <h2 class="sess-title">${esc(sess.name)}</h2>
         </div>
-        <div class="sess-head-actions"><button type="button" class="btn ghost btn-sm sess-discard" data-act="sess-discard">✕ Discard</button><button type="button" class="btn ghost btn-sm" data-act="sess-finish">Finish</button></div>
+        <div class="sess-head-actions"><button type="button" class="btn ghost btn-sm sess-discard" data-act="sess-discard">✕ Discard</button><button type="button" class="btn ghost btn-sm sess-send-plan" data-act="plan-open" data-src="session" title="Send this routine to your trainer">Send plan</button><button type="button" class="btn ghost btn-sm" data-act="sess-finish">Finish</button></div>
       </header>
       ${HOOKS.coachCardSession && sess.workoutId ? HOOKS.coachCardSession(sess.workoutId, ex.name) : HOOKS.coachCard && sess.workoutId ? HOOKS.coachCard(sess.workoutId) : ""}
       ${HOOKS.logAfterBanner ? HOOKS.logAfterBanner(sess) : ""}
@@ -1790,6 +1790,13 @@
     if (!sess || !S.finishOpen) return "";
     const sum = sessionSummary(sess);
     const empty = !sum.totalSets;
+    // p26: what Send gives the trainer — every move with target + setup, not just the note
+    const rsrc = sessPlanSource(sess);
+    const routine = rsrc ? planSummary(rsrc) : null;
+    const routineHtml = routine
+      ? `<details class="fin-routine"${empty ? " open" : ""}><summary>Trainer gets the full routine · ${routine.moves.length} move${routine.moves.length === 1 ? "" : "s"} + setup</summary>
+          <ul class="fin-list">${routine.movesText.map((t) => `<li><span class="fin-sets plan-setup">${esc(t).replace(/\n/g, "<br>")}</span></li>`).join("")}</ul></details>`
+      : "";
     const moves = sum.moves
       .map((m) => `<li><span class="fin-move">${m.ssLabel ? `<span class="ss-tag">${esc(m.ssLabel)}</span> ` : ""}${esc(m.name)}${m.swappedFrom ? `<em class="fin-swap">swapped from ${esc(m.swappedFrom)}</em>` : ""}</span><span class="mono fin-sets">${m.sets.map((st) => esc(setTxt(st, sum.unit))).join(", ")}</span></li>`)
       .join("");
@@ -1804,16 +1811,19 @@
           }</p>
           ${
             empty
-              ? `<p class="hint">Nothing logged yet — finishing now discards this session.</p>`
-              : `<ul class="fin-list">${moves}</ul>
-                 <label class="field-label" for="fin-note">How did it feel?</label>
-                 <textarea id="fin-note" class="fin-note" data-fn="note" rows="3" maxlength="1000" placeholder="Optional — energy, pain, what to change…">${esc(S.finishNote || "")}</textarea>`
+              ? `<p class="hint">No sets logged — that’s fine. Send the routine (every move, target and setup) with an optional note, or log after.</p>`
+              : `<ul class="fin-list">${moves}</ul>`
           }
+          ${routineHtml}
+          <label class="field-label" for="fin-note">${empty ? "Anything to add? (optional)" : "How did it feel?"}</label>
+          <textarea id="fin-note" class="fin-note" data-fn="note" rows="3" maxlength="1000" placeholder="Optional — energy, pain, what to change…">${esc(S.finishNote || "")}</textarea>
+          <p class="hint fin-who">Send = your trainer gets ${empty ? "the full routine" : "your logged sets + the full routine"}, plus your note if you add one.</p>
           <div class="fin-actions">
             ${HOOKS.logAfterFinishBtn ? HOOKS.logAfterFinishBtn(sess, empty) : ""}
             ${
               empty
-                ? `<button type="button" class="btn accent wide-btn" data-act="fin-only">Discard session</button>`
+                ? `<button type="button" class="btn ${HOOKS.logAfterFinishBtn && HOOKS.logAfterFinishBtn(sess, empty) ? "secondary" : "accent"} wide-btn" data-act="fin-send" ${S.finishBusy || !routine ? "disabled" : ""}>${S.finishBusy ? "Sending…" : "Send routine to trainer"}</button>
+                   <button type="button" class="btn ghost wide-btn" data-act="fin-only">Discard session</button>`
                 : `<button type="button" class="btn accent wide-btn" data-act="fin-send" ${S.finishBusy ? "disabled" : ""}>${S.finishBusy ? "Saving…" : "Finish &amp; send to trainer"}</button>
                    <button type="button" class="btn secondary wide-btn" data-act="fin-only" ${S.finishBusy ? "disabled" : ""}>Finish only</button>`
             }
@@ -1838,6 +1848,46 @@
     toast._t = setTimeout(() => (el.hidden = true), 4500);
   }
 
+  /** p26: nothing logged but "send" → the trainer gets the routine (type plan) built from this Hit it; no empty History entry. */
+  async function sendRoutineOnly(sess, routine, note) {
+    S.active = null;
+    S.rest = null;
+    S.finishBusy = false;
+    S.view = "list";
+    persistActive();
+    render();
+    window.scrollTo(0, 0);
+    const w0 = sess.workoutId ? S.workouts.find((x) => x.id === sess.workoutId) : null;
+    if (w0) {
+      // keep the setup notes / targets typed mid-session on the routine
+      const byId = new Map(sess.exercises.map((e) => [e.id, e]));
+      let ch = false;
+      w0.exercises = (w0.exercises || []).map((e) => {
+        const se = byId.get(e.id);
+        if (!se || ((se.setup || "") === (e.setup || "") && String(se.reps || e.reps) === String(e.reps))) return e;
+        ch = true;
+        return { ...e, setup: se.setup || "", reps: String(se.reps || e.reps) };
+      });
+      if (ch) Store.saveWorkout(w0, S.workouts).catch((err) => console.warn("[mine] routine setup save failed", err));
+    }
+    try {
+      if (note) routine.note = note;
+      routine.source = "hit-it";
+      routine.loggedSetCount = 0;
+      await queuePlan(routine, sess.workoutId);
+      toast(`No sets logged — sent the routine (${routine.moves.length} moves${note ? " + your note" : ""}) to your trainer`, "ok");
+    } catch (err) {
+      console.warn("[mine] routine send failed", err);
+      toast("Couldn’t send the routine — check your connection and try again.", "err");
+    }
+  }
+  async function queuePlan(summary, workoutId) {
+    const c = await Store.cloud();
+    if (!c) throw new Error("not-signed-in-to-cloud");
+    const doc = { type: "plan", email: (user && user.email) || "", displayName: (user && user.displayName) || "" };
+    await Store.queueForTrainer({ ...doc, workoutId: workoutId || null, createdAt: c.fs.serverTimestamp(), status: "pending", summary });
+  }
+
   async function finishSession(opts) {
     const send = !!(opts && opts.send);
     const note = String((opts && opts.note) || "").trim();
@@ -1846,6 +1896,15 @@
     S.finishOpen = false;
     S.finishNote = "";
     const logged = sess.exercises.reduce((n, e) => n + e.logs.filter((l) => l.done).length, 0);
+    // p26: the routine as run (all moves, targets, setup edits) goes to the trainer with or without logged sets.
+    let routine = null;
+    try {
+      const rs = sessPlanSource(sess);
+      routine = rs ? planSummary(rs) : null;
+    } catch (err) {
+      console.warn("[mine] routine summary failed", err);
+    }
+    if (!logged && send && routine) return sendRoutineOnly(sess, routine, note);
     if (!logged) {
       // Nothing logged — don't create an empty history entry or bump "last done".
       S.active = null;
@@ -1918,6 +1977,12 @@
       const summary = sessionSummary(sess, now);
       if (!summary.loggedSetCount) return; // only performed work goes to the trainer
       if (note) summary.note = note;
+      // p26: plus the full planned routine (every move, logged or not, with targets + setup notes)
+      if (routine) {
+        summary.routineText = routine.movesText;
+        summary.routineMoveCount = routine.moves.length;
+        summary.unloggedMoves = routine.moves.filter((m) => !summary.moves.some((x) => (x.moveName || x.name) === m.name)).map((m) => m.name);
+      }
       const fs = (await Store.cloud()).fs;
       await Store.queueForTrainer({
         email: (user && user.email) || "",
@@ -1928,7 +1993,7 @@
         status: "pending",
         summary,
       });
-      toast("Saved — your trainer will get it shortly", "ok");
+      toast("Saved — your trainer gets your sets + the full routine shortly", "ok");
     } catch (err) {
       console.warn("[mine] trainer queue failed", err);
       sess.trainerStatus = "failed";
@@ -2105,7 +2170,8 @@
           return true;
         }
         case "plan-open": {
-          const src = el.dataset.src === "draft" ? "draft" : "workout";
+          const src = el.dataset.src === "draft" ? "draft" : el.dataset.src === "session" ? "session" : "workout";
+          if (src === "session" && !(S.active && S.active.exercises && S.active.exercises.length)) return true;
           if (src === "workout" && !S.workouts.some((x) => x.id === el.dataset.id)) return true;
           if (src === "draft" && !S.draft) return true;
           S.plan = { src, id: el.dataset.id || null, sent: false, busy: false };
@@ -2445,11 +2511,24 @@
 
   // ——— Send plan to trainer (before starting) ———
   Object.assign(S, { plan: null, planNote: "" });
+  /** p26: the routine as it stands in the active Hit it session (mid-session target/setup edits included). */
+  function sessPlanSource(sess) {
+    if (!sess || !Array.isArray(sess.exercises) || !sess.exercises.length) return null;
+    const circ = sess.structure && sess.structure.type === "circuit" ? sess.structure : null;
+    return {
+      workoutId: sess.workoutId || null,
+      name: sess.name,
+      fromSession: true,
+      structure: circ,
+      exercises: sess.exercises.map((e) => ({ ...e, sets: Array.isArray(e.logs) ? Math.max(1, e.logs.filter((l) => !l.extra).length) : Number(e.sets) || 1 })),
+    };
+  }
   function planSource(pl) {
     if (!pl) return null;
+    if (pl.src === "session") return sessPlanSource(S.active);
     if (pl.src === "workout") {
       const w = S.workouts.find((x) => x.id === pl.id);
-      return w ? { workoutId: w.id, name: w.name, exercises: (w.exercises || []).map((e) => normalizeEx(e, true)) } : null;
+      return w ? { workoutId: w.id, name: w.name, structure: w.structure && w.structure.type === "circuit" ? w.structure : null, exercises: (w.exercises || []).map((e) => normalizeEx(e, true)) } : null;
     }
     const d = S.draft;
     if (!d) return null;
@@ -2470,7 +2549,8 @@
         sets: Number(e.sets) || 1,
         targetReps: lift ? migrateReps(e.reps) : String(e.reps || ""),
         restSec: e.restSeconds ?? 60,
-        note: e.setup || "",
+        note: String(e.setup || "").trim(),
+        ...(e.muscle === "cardio" ? { cardio: true } : {}),
         ...(lift ? { equip: equipOf(e) } : {}),
       };
       const sl = ssl.get(e.id);
@@ -2497,7 +2577,15 @@
       return m;
     });
     const tgt = (m) =>
-      m.targetWeight != null ? `${fmtNum(m.targetWeight)} ${unit} × ${m.targetReps}` : m.bodyweight ? `BW × ${m.targetReps}` : /^\d+$/.test(String(m.targetReps)) ? `${m.targetReps} reps` : String(m.targetReps);
+      m.targetWeight != null
+        ? `${fmtNum(m.targetWeight)} ${unit} × ${m.targetReps}`
+        : m.bodyweight
+          ? `BW × ${m.targetReps}`
+          : /^\d+$/.test(String(m.targetReps))
+            ? m.cardio
+              ? Number(m.targetReps) >= 100 ? `${m.targetReps}m` : String(m.targetReps) // p26: Hyrox "1000" = metres, not reps
+              : `${m.targetReps} reps`
+            : String(m.targetReps || "");
     const supersets = ssRuns(src.exercises).map((r) => {
       const ms = moves.slice(r.start, r.end + 1);
       const n = Math.max(...ms.map((m) => m.sets));
@@ -2507,8 +2595,24 @@
       const title = SS_HEAD(r.letter, ms.map((m) => m.name));
       return { letter: r.letter, moves: ms.map((m) => m.name), title, rounds, roundCount: n, restSec, text: [title, ...rounds, `Rest ${restSec}s after each round`].join("\n") };
     });
-    const movesText = movesTextFor(moves, supersets, (m) => `${m.name}: ${m.sets} × ${tgt(m)}${m.targetPerSide != null ? ` (${fmtNum(m.targetPerSide)}/side)` : ""}`);
-    return { workoutName: src.name, workoutId: src.workoutId, unit, moves, supersets, movesText, note: "", plannedAt: new Date().toISOString() };
+    // p26: every relay line carries the move's setup note (damper, seat, incline…) — Arni gets the routine as typed.
+    const lineOf = (m) => `${m.name}: ${m.sets} × ${tgt(m)}${m.targetPerSide != null ? ` (${fmtNum(m.targetPerSide)}/side)` : ""}${m.note ? ` — ${m.note}` : ""}`;
+    const circ = src.structure && src.structure.type === "circuit" ? src.structure : null;
+    let movesText;
+    if (circ) {
+      const rounds = Math.max(1, Number(circ.rounds) || 1);
+      const head = `Circuit · ${rounds} round${rounds === 1 ? "" : "s"} (each move once per round${circ.restBetweenRounds ? `, ${circ.restBetweenRounds}s rest between rounds` : ""}${circ.restBetweenMoves ? `, ${circ.restBetweenMoves}s between moves` : ""}):`;
+      movesText = [head, ...moves.map((m, i) => `${i + 1}. ${m.name}: ${tgt(m)}${m.note ? ` — ${m.note}` : ""}`)];
+      supersets.length = 0;
+      for (const m of moves) delete m.superset, delete m.ssLabel, delete m.label;
+    } else {
+      for (const g of supersets) {
+        const notes = moves.filter((m) => m.superset === g.letter && m.note).map((m) => `Setup — ${m.name}: ${m.note}`);
+        if (notes.length) g.text = [g.text, ...notes].join("\n");
+      }
+      movesText = movesTextFor(moves, supersets, lineOf);
+    }
+    return { workoutName: src.name, workoutId: src.workoutId, unit, moves, supersets, movesText, note: "", plannedAt: new Date().toISOString(), ...(circ ? { structure: { type: "circuit", rounds: circ.rounds, restBetweenRounds: circ.restBetweenRounds || 0, restBetweenMoves: circ.restBetweenMoves || 0 } } : {}) };
   }
   function renderPlanModal() {
     const pl = S.plan;
@@ -2524,7 +2628,7 @@
           <h3 id="plan-title" class="fin-title">${esc(src.name)}</h3>
           <p class="hint">Your trainer will get it shortly.</p>
           <div class="fin-actions">
-            <button type="button" class="btn accent wide-btn" data-act="plan-start">Start now</button>
+            ${pl.src === "session" ? `<button type="button" class="btn accent wide-btn" data-act="plan-cancel">Back to workout</button>` : `<button type="button" class="btn accent wide-btn" data-act="plan-start">Start now</button>`}
             <button type="button" class="btn ghost wide-btn" data-act="plan-cancel">Done</button>
           </div>
         </div>
@@ -2552,6 +2656,7 @@
           <p class="steal-kicker">Send plan to trainer?</p>
           <h3 id="plan-title" class="fin-title">${esc(sum.workoutName)}</h3>
           <p class="hint fin-meta">${sum.moves.length} moves · ${sum.moves.reduce((n, m) => n + m.sets, 0)} planned sets</p>
+          ${pl.src === "session" ? `<p class="hint plan-from-sess">Every move below with the targets + setup as they are right now. Keeps your workout running.</p>` : ""}
           <ul class="fin-list">${moves}</ul>
           <label class="field-label" for="plan-note">Anything to flag?</label>
           <textarea id="plan-note" class="fin-note" data-fn="plan-note" rows="3" maxlength="1000" placeholder="e.g. shoulder tight">${esc(S.planNote || "")}</textarea>
@@ -3626,7 +3731,7 @@
           <p class="steal-kicker">Log after · <span class="mono" id="sess-clock">${mmssX((Date.now() - new Date(sess.startedAt).getTime()) / 1000)}</span></p>
           <h2 class="sess-title">${esc(sess.name)}</h2>
         </div>
-        <button type="button" class="btn ghost btn-sm sess-discard" data-act="sess-discard">✕ Discard</button>
+        <div class="sess-head-actions"><button type="button" class="btn ghost btn-sm sess-discard" data-act="sess-discard">✕ Discard</button><button type="button" class="btn ghost btn-sm sess-send-plan" data-act="plan-open" data-src="session" title="Send this routine to your trainer">Send plan</button></div>
       </header>
       ${HOOKS.coachCardSession && sess.workoutId ? HOOKS.coachCardSession(sess.workoutId, null) : HOOKS.coachCard && sess.workoutId ? HOOKS.coachCard(sess.workoutId) : ""}
       <p class="la-banner-sub">Just train. When you're done, tap <strong>Finish &amp; log after</strong> and type, dictate, or snap your AlphaFit screen.</p>
@@ -3636,13 +3741,13 @@
       <ol class="la-plan">${exs
         .map((e, i) => {
           if (circ) return `<li class="la-plan-item"><span class="la-plan-n mono">${i + 1}</span><div class="la-plan-body"><p class="la-plan-name">${esc(e.name)}</p>
-              <p class="la-plan-meta mono">${esc(e.reps || "")}</p>${e.setup ? `<p class="hint">${esc(e.setup)}</p>` : ""}</div></li>`;
+              <p class="la-plan-meta mono">${esc(e.reps || "")}</p><input class="ex-setup la-setup" data-sf="setup" data-ex="${esc(e.id)}" value="${esc(e.setup || "")}" placeholder="Setup · damper · note" aria-label="Setup note for ${esc(e.name)}" /></div></li>`;
           const n = e.logs ? e.logs.length : Number(e.sets) || 1;
           const r = e.restSeconds ?? 60;
           return `<li class="la-plan-item"><span class="la-plan-n mono">${i + 1}</span><div class="la-plan-body">
               <p class="la-plan-name">${esc(e.name)}</p>
               <p class="la-plan-meta mono">${n} × ${esc(e.reps || "")}${r > 0 ? ` · ${r}s rest` : ""}</p>
-              ${e.setup ? `<p class="hint">${esc(e.setup)}</p>` : ""}</div>
+              <input class="ex-setup la-setup" data-sf="setup" data-ex="${esc(e.id)}" value="${esc(e.setup || "")}" placeholder="Setup · damper · note" aria-label="Setup note for ${esc(e.name)}" /></div>
               ${r > 0 ? `<button type="button" class="btn ghost btn-sm" data-act="la-rest" data-s="${r}">Rest ${r}s</button>` : ""}</li>`;
         })
         .join("")}</ol>
@@ -3743,6 +3848,7 @@
             <input id="la-file" class="la-file" type="file" accept="image/*" hidden />
           </div>
           <label class="la-send"><input type="checkbox" id="la-send" ${la.send ? "checked" : ""} /> Send to Arni once it's processed</label>
+          <p class="hint la-send-hint">He gets your log + the full routine (every move, target and setup).</p>
           ${la.err ? `<p class="la-err">${esc(la.err)}</p>` : ""}
           <div class="fin-actions">
             <button type="button" class="btn accent wide-btn" data-act="la-save" ${la.busy ? "disabled" : ""}>${la.busy ? "Saving…" : "Save log"}</button>
@@ -3858,7 +3964,8 @@
           hasPhoto: !!la.photo,
           sendToTrainer: !!la.send,
           structure: sess.structure || null,
-          plannedMoves: sess.exercises.map((e) => ({ name: e.name, sets: e.logs ? e.logs.length : Number(e.sets) || 1, target: String(e.reps || "") })),
+          plannedMoves: sess.exercises.map((e) => ({ name: e.name, sets: e.logs ? e.logs.length : Number(e.sets) || 1, target: String(e.reps || ""), ...(e.setup ? { setup: String(e.setup).trim() } : {}) })),
+          routineText: (() => { try { const rs = sessPlanSource(sess); return rs ? planSummary(rs).movesText : []; } catch (_) { return []; } })(),
           startedAt: sess.startedAt,
           finishedAt: sess.finishedAt,
           createdAt: c.fs.serverTimestamp(),
