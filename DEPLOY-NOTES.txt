@@ -562,3 +562,10 @@ Passkeys are per-domain: register Face ID separately on prod.
 - p25 Hit it: reps/sets prefill from Arni's latest coach-note targets per move (e.g. Bench 4x5, Pushdown 3x10; ranges → lower end;
   cable vs DB segments); leaving a move with unlogged planned sets asks Log them & go / Go back / Skip.
 - Hosting only via REST (deploy-stable-rest / SITE=eddy-s-hell) — no functions/rules changes. No user data changed.
+
+## 2026-10-29 ~6:45 AM ET — promote p26 to prod (build prod-steal-20261029a-p26, PROD hosting only; beta stays on 20261028-steal-p26-sendroutine, same code)
+- p26: trainer messages carry setup on every move line; circuits list numbered moves; cardio >=100 as metres.
+- Finish with nothing logged -> "Send routine to trainer" sends full routine + note (no empty History); setup edits saved.
+- Finish with sets logged -> full routine + not-logged list; collapsible trainer preview on Finish.
+- Mid-workout "Send plan" header button (Hit it + Log after); Log after editable setup; queued log includes routine.
+- Hosting only via REST (deploy-stable-rest / SITE=eddy-s-hell) — no functions/rules changes. steal-data.js unchanged (Legs data untouched).
