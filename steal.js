@@ -561,6 +561,7 @@
   }
 
   function renderMineList() {
+    if (HOOKS.renderMineHome) return HOOKS.renderMineHome();
     const splits = D.SPLITS.map((sp) => {
       // p20: a template named like a saved routine (Legs, Push…) opens YOUR routine; the fresh template is one tap away inside.
       const mine = S.workouts.find((w) => nameKey(w.name) === nameKey(sp.label));
@@ -868,6 +869,7 @@
     }
     if (S.view === "edit" || (S.draft && !draftDirty(S.draft))) S.draft = null;
     S.view = "list";
+    S.cat = null;
     S.historyFor = null;
     S.addOpen = false;
     S.confirmRemove = null;
@@ -956,6 +958,7 @@
       }),
       structure: !blocksOf(d) && d.structure && d.structure.type === "circuit" ? { ...d.structure } : null,
       blocks: blocksOf(d),
+      ...(d.category ? { category: d.category } : {}),
       createdAt: (prev && prev.createdAt) || d.createdAt || now,
       savedAt: now,
       lastDoneAt: (prev && prev.lastDoneAt) || null,
@@ -964,6 +967,7 @@
     let msg = prev ? `${w.name} updated` : `Saved “${w.name}” to Mine`;
     S.workouts = idx >= 0 ? S.workouts.map((x) => (x.id === w.id ? w : x)) : [w, ...S.workouts];
     S.flashId = w.id;
+    if (!prev && !hit && HOOKS.landCat) HOOKS.landCat(w);
     closeEditor();
     if (!hit) {
       // p20: land on the saved routine in Mine home so the change is visible right away.
@@ -1015,6 +1019,11 @@
       case "new-split": {
         const sp = el.dataset.split;
         if (el.dataset.fresh && S.view === "edit" && S.draft && draftDirty(S.draft) && !window.confirm(`Drop your unsaved changes to “${(S.draft.name || "this workout").trim()}” and start from the template?`)) return;
+        // p28: templates always create a NEW routine (unique name, tagged with the body part); saved routines live in the sections above.
+        if (HOOKS.freshName) {
+          openDraft({ id: null, name: HOOKS.freshName(splitLabel(sp)), notes: "", exercises: fillSplit(sp, S.gym), structure: splitStructure(sp), category: sp });
+          return;
+        }
         const mine = !el.dataset.fresh && S.workouts.find((w) => nameKey(w.name) === nameKey(splitLabel(sp)));
         if (mine) {
           openDraft(JSON.parse(JSON.stringify({ id: mine.id, name: mine.name, notes: mine.notes || "", exercises: mine.exercises || [], createdAt: mine.createdAt, structure: mine.structure || null, blocks: blocksOf(mine) })));
@@ -1024,10 +1033,10 @@
         return openDraft({ id: null, name: splitLabel(sp), notes: "", exercises: fillSplit(sp, S.gym), structure: splitStructure(sp) });
       }
       case "new-blank":
-        return openDraft({ id: null, name: "My workout", notes: "", exercises: [] });
+        return openDraft({ id: null, name: HOOKS.freshName ? HOOKS.freshName("My workout") : "My workout", notes: "", exercises: [] });
       case "edit": {
         const w = S.workouts.find((x) => x.id === el.dataset.id);
-        if (w) openDraft(JSON.parse(JSON.stringify({ id: w.id, name: w.name, notes: w.notes || "", exercises: w.exercises || [], createdAt: w.createdAt, structure: w.structure || null, blocks: blocksOf(w) })));
+        if (w) openDraft(JSON.parse(JSON.stringify({ id: w.id, name: w.name, notes: w.notes || "", exercises: w.exercises || [], createdAt: w.createdAt, structure: w.structure || null, blocks: blocksOf(w), category: w.category || null })));
         return;
       }
       case "remove":
@@ -1049,7 +1058,8 @@
         if (!d) return;
         d.exercises = fillSplit(el.dataset.split, S.gym);
         d.structure = splitStructure(el.dataset.split);
-        if (!d.name || d.name === "My workout") d.name = splitLabel(el.dataset.split);
+        if (!d.name || /^my workout( \d+)?$/i.test(d.name.trim())) d.name = HOOKS.freshName ? HOOKS.freshName(splitLabel(el.dataset.split)) : splitLabel(el.dataset.split);
+        d.category = el.dataset.split;
         if (!d.exercises.length) setStatus("Nothing in that split fits your kit — mark more in Gym.", "err");
         break;
       case "move": {
@@ -1121,7 +1131,7 @@
         return render();
       case "open-twin": {
         const w = S.workouts.find((x) => x.id === el.dataset.id);
-        if (w) openDraft(JSON.parse(JSON.stringify({ id: w.id, name: w.name, notes: w.notes || "", exercises: w.exercises || [], createdAt: w.createdAt, structure: w.structure || null, blocks: blocksOf(w) })));
+        if (w) openDraft(JSON.parse(JSON.stringify({ id: w.id, name: w.name, notes: w.notes || "", exercises: w.exercises || [], createdAt: w.createdAt, structure: w.structure || null, blocks: blocksOf(w), category: w.category || null })));
         return;
       }
       case "back":
@@ -3404,7 +3414,7 @@
     function capNum(t) {
       const f = t.dataset.sf || t.dataset.field || "";
       const v = t.value;
-      const ok = f === "reps" ? /^\d{0,2}$/.test(v) : f === "time" ? /^\d{0,2}(:\d{0,2})?$/.test(v) || /^\d{0,4}$/.test(v) : /^\d{0,3}([.,]\d?)?$/.test(v);
+      const ok = f === "reps" ? /^\d{0,2}$/.test(v) : f === "time" ? /^\d{0,2}(:\d{0,2})?$/.test(v) || /^\d{0,4}$/.test(v) : f === "blktime" ? /^\d{0,4}([:.,]\d{0,2})?$/.test(v) : /^\d{0,3}([.,]\d?)?$/.test(v);
       if (ok) {
         t.dataset.good = v;
         return;
@@ -4281,6 +4291,39 @@
     };
     const inBlock = (d, bid) => (d.exercises || []).filter((e) => e.blockId === bid);
     const step = (act, val, lbl) => `<div class="stepper blk-stepper"><button type="button" data-act="${act}" data-d="-1" aria-label="Less ${lbl}">−</button><span class="mono">${val}</span><button type="button" data-act="${act}" data-d="1" aria-label="More ${lbl}">+</button></div>`;
+    // p28: time values are typeable — tap the time, type 12:30 / 12.30 / 12 (cap = minutes; work/rest = seconds).
+    const tstep = (act, sec, lbl) => `<div class="stepper blk-stepper"><button type="button" data-act="${act}" data-d="-1" aria-label="Less ${lbl}">−</button><input class="mono blk-time-in" data-tfield="${act}" data-sf="blktime" value="${mmssB(sec)}" inputmode="decimal" enterkeyhint="done" autocomplete="off" aria-label="${lbl} (type m:ss)" /><button type="button" data-act="${act}" data-d="1" aria-label="More ${lbl}">+</button></div>`;
+    function parseTime(raw, minutesDefault) {
+      const v = String(raw || "").trim().replace(/\s+/g, "").replace(",", ".");
+      if (!v) return null;
+      let m = v.match(/^(\d{1,3}):(\d{1,2})$/);
+      if (m) return Number(m[1]) * 60 + Math.min(59, Number(m[2]));
+      m = v.match(/^(\d{1,3})\.(\d{2})$/);
+      if (m) return Number(m[1]) * 60 + Math.min(59, Number(m[2]));
+      m = v.match(/^(\d{0,3})\.(\d)$/);
+      if (m) return Math.round((Number(m[1] || 0) + Number(m[2]) / 10) * (minutesDefault ? 60 : 1));
+      m = v.match(/^(\d+)(m|min|s|sec)?$/i);
+      if (m) {
+        const n = Number(m[1]);
+        const unit = m[2] ? m[2].toLowerCase()[0] : null;
+        if (unit === "m") return n * 60;
+        if (unit === "s") return n;
+        if (minutesDefault && m[1].length === 4) return Number(m[1].slice(0, 2)) * 60 + Math.min(59, Number(m[1].slice(2)));
+        return minutesDefault ? n * 60 : n;
+      }
+      return null;
+    }
+    function applyTimeInput(inp) {
+      if (!S.blk || !inp) return false;
+      const b = S.blk.b;
+      const f = inp.dataset.tfield;
+      const sec = parseTime(inp.value, f === "blk-cap");
+      if (sec == null) return false;
+      if (f === "blk-cap") b.timeCapSec = Math.max(30, Math.min(3 * 3600, sec));
+      if (f === "blk-work") b.workSec = Math.max(5, Math.min(3600, sec));
+      if (f === "blk-rest") b.restSec = Math.max(0, Math.min(3600, sec));
+      return true;
+    }
     const metaOf = (b) => blockDesc(b).split(" · ").slice(1).join(" · ");
 
     HOOKS.renderBlockEditor = (d, existing, empty) => {
@@ -4432,9 +4475,9 @@
             <div class="blk-set">
               <button type="button" class="blk-set-row blk-set-type" data-act="blk-step-type"><span><strong>${esc(t.label)}</strong><small>${esc(t.blurb)}</small></span><span class="blk-chev">›</span></button>
               <div class="blk-set-row"><span>${b.type === "emom" ? "Minutes" : b.type === "amrap" ? "Target rounds" : "Rounds"}</span>${step("blk-rounds", Math.max(1, Number(b.rounds) || 1), "rounds")}</div>
-              ${b.type === "interval" ? `<div class="blk-set-row"><span>Work</span>${step("blk-work", mmssB(b.workSec), "work")}</div><div class="blk-set-row"><span>Rest</span>${step("blk-rest", mmssB(b.restSec), "rest")}</div>` : ""}
-              ${b.type === "emom" ? `<div class="blk-set-row"><span>Every</span>${step("blk-work", mmssB(b.workSec || 60), "interval")}</div>` : ""}
-              <div class="blk-set-row"><span>${b.type === "amrap" ? "Time" : "Time cap"}</span><span class="blk-cap">${capOn ? step("blk-cap", mmssB(cap), "time cap") : `<span class="mono blk-cap-off">${mmssB(cap)}</span>`}
+              ${b.type === "interval" ? `<div class="blk-set-row"><span>Work</span>${tstep("blk-work", b.workSec, "work")}</div><div class="blk-set-row"><span>Rest</span>${tstep("blk-rest", b.restSec, "rest")}</div>` : ""}
+              ${b.type === "emom" ? `<div class="blk-set-row"><span>Every</span>${tstep("blk-work", b.workSec || 60, "interval")}</div>` : ""}
+              <div class="blk-set-row"><span>${b.type === "amrap" ? "Time" : "Time cap"}</span><span class="blk-cap">${capOn ? tstep("blk-cap", cap, "time cap") : `<span class="mono blk-cap-off">${mmssB(cap)}</span>`}
                 <button type="button" class="blk-toggle${capOn ? " on" : ""}" data-act="blk-cap-toggle" role="switch" aria-checked="${capOn}" aria-label="Time cap"><span></span></button></span></div>
             </div>
             <div class="blk-sheet-actions">
@@ -4469,7 +4512,7 @@
       const d = S.draft;
       switch (act) {
         case "new-blocks":
-          openDraft({ id: null, name: "My workout", notes: "", exercises: [], blocks: [] });
+          openDraft({ id: null, name: "My workout", notes: "", exercises: [], blocks: [], category: "hyrox" });
           S.nameAsk = true;
           S.blk = null;
           S.blkAdd = null;
@@ -4545,6 +4588,7 @@
         case "blk-cap": {
           if (!S.blk) return true;
           const b = S.blk.b;
+          for (const inp of document.querySelectorAll(".blk-time-in")) applyTimeInput(inp);
           const dd = Number(el.dataset.d) || 0;
           if (act === "blk-rounds") b.rounds = Math.max(1, Math.min(50, (Number(b.rounds) || 1) + dd));
           if (act === "blk-work") b.workSec = Math.max(5, Math.min(600, (Number(b.workSec) || 0) + dd * (b.type === "emom" ? 15 : 5)));
@@ -4565,6 +4609,7 @@
         }
         case "blk-commit": {
           if (!S.blk || !d) return true;
+          for (const inp of document.querySelectorAll(".blk-time-in")) applyTimeInput(inp);
           const { _cap, ...b } = S.blk.b;
           if (!(b.timeCapSec > 0)) b.timeCapSec = null;
           const isNew = S.blk.i < 0;
@@ -4673,11 +4718,271 @@
     document.addEventListener("mousedown", (e) => {
       if (e.target.closest && e.target.closest(".blk-add .blk-pick")) e.preventDefault();
     });
+    document.addEventListener("change", (e) => {
+      const t = e.target;
+      if (!t || !t.classList || !t.classList.contains("blk-time-in")) return;
+      if (!t.value.trim()) return; // tapped but typed nothing — focusout shows the old time again
+      if (applyTimeInput(t) && S.blk) {
+        const b = S.blk.b, f = t.dataset.tfield;
+        t.value = mmssB(f === "blk-cap" ? b.timeCapSec : f === "blk-rest" ? b.restSec : b.workSec);
+      } else if (S.blk) {
+        const b = S.blk.b, f = t.dataset.tfield;
+        t.value = mmssB(f === "blk-cap" ? b.timeCapSec : f === "blk-rest" ? b.restSec : b.workSec || 60);
+        toast("Type a time like 12:30 or 12", "err");
+      }
+    });
     document.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" && e.target && e.target.classList && e.target.classList.contains("blk-time-in")) {
+        e.preventDefault();
+        e.target.blur();
+        return;
+      }
       if (e.key === "Enter" && e.target && e.target.classList && e.target.classList.contains("blk-name-in")) {
         e.preventDefault();
         HOOKS.onAction("blk-name-done", e.target);
       }
+    });
+  })();
+
+  // ——— p28: Mine home = body-part sections (one ACTIVE routine each, drill down to all) + Templates that only create new ———
+  // Storage: workout.category (push|pull|legs|full|hyrox|other) on users/{uid}/workouts/{id} — only written when set from a
+  // template or moved by hand; otherwise inferred (name → blocks → muscles). Active pick per body part lives in
+  // users/{uid}/gym/minePrefs {activeByCat:{push:id,…}} (+ local mirror); missing/stale → most recently done/saved in that part.
+  (function mineHome() {
+    const CATS = [...D.SPLITS.map((sp) => ({ id: sp.id, label: sp.label, blurb: sp.blurb })), { id: "other", label: "Other", blurb: "Anything else" }];
+    const CAT_IDS = new Set(CATS.map((c) => c.id));
+    const catLabel = (id) => (CATS.find((c) => c.id === id) || { label: "Other" }).label;
+    const GROUP = { chest: "push", shoulders: "push", triceps: "push", back: "pull", biceps: "pull", quads: "legs", hamstrings: "legs", glutes: "legs", calves: "legs", cardio: "hyrox" };
+    S.prefs = Store.readLocal("prefs", null) || { activeByCat: {} };
+    S.cat = null;
+
+    function catOf(w) {
+      if (!w) return "other";
+      if (w.category && CAT_IDS.has(w.category)) return w.category;
+      const n = nameKey(w.name);
+      if (/hyrox|cardio|conditioning|engine|metcon|wod|emom|amrap|tabata|hiit/.test(n)) return "hyrox";
+      if (/\bfull\b|full.?body|total/.test(n)) return "full";
+      if (/\bpush\b|chest/.test(n)) return "push";
+      if (/\bpull\b|\bback\b/.test(n)) return "pull";
+      if (/\blegs?\b|lower|squat/.test(n)) return "legs";
+      if (blocksOf(w)) return "hyrox";
+      const cnt = {};
+      let tot = 0;
+      for (const e of w.exercises || []) {
+        const g = GROUP[e.muscle];
+        if (!g) continue;
+        cnt[g] = (cnt[g] || 0) + 1;
+        tot++;
+      }
+      if (!tot) return "other";
+      const top = Object.entries(cnt).sort((a, b) => b[1] - a[1])[0];
+      return top[1] / tot >= 0.6 ? top[0] : "full";
+    }
+    const inCat = (c) => sortedWorkouts().filter((w) => catOf(w) === c);
+    function activeOf(c) {
+      const list = inCat(c);
+      const id = S.prefs && S.prefs.activeByCat && S.prefs.activeByCat[c];
+      return list.find((w) => w.id === id) || list[0] || null;
+    }
+    function freshName(base) {
+      const b = String(base || "My workout").trim();
+      const taken = new Set(S.workouts.map((w) => nameKey(w.name)));
+      if (!taken.has(nameKey(b))) return b;
+      for (let i = 2; i < 100; i++) if (!taken.has(nameKey(`${b} ${i}`))) return `${b} ${i}`;
+      return `${b} ${Date.now() % 1000}`;
+    }
+    HOOKS.catOf = catOf;
+    HOOKS.freshName = freshName;
+    // a new routine in a body part that already has an active one lands in that drill-down (with Make active), not hidden on home
+    HOOKS.landCat = (w) => {
+      const c = catOf(w);
+      S.cat = inCat(c).length > 1 ? c : null;
+    };
+
+    async function savePrefs() {
+      Store.writeLocal("prefs", S.prefs);
+      const c = await Store.cloud();
+      if (!c) return "device";
+      await c.fs.setDoc(c.fs.doc(c.db, "users", c.uid, "gym", "minePrefs"), { activeByCat: S.prefs.activeByCat || {}, updatedAt: c.fs.serverTimestamp() }, { merge: true });
+      return "cloud";
+    }
+    async function loadPrefs() {
+      try {
+        const c = await Store.cloud();
+        if (!c) return;
+        const snap = await c.fs.getDoc(c.fs.doc(c.db, "users", c.uid, "gym", "minePrefs"));
+        if (snap.exists() && snap.data().activeByCat) {
+          S.prefs = { activeByCat: { ...snap.data().activeByCat } };
+          Store.writeLocal("prefs", S.prefs);
+        }
+      } catch (err) {
+        console.warn("[mine] prefs load failed", err);
+      }
+    }
+    const prevAfter = HOOKS.afterLoad;
+    HOOKS.afterLoad = async function () {
+      if (prevAfter) await prevAfter.apply(this, arguments);
+      S.prefs = Store.readLocal("prefs", null) || S.prefs || { activeByCat: {} };
+      await loadPrefs();
+    };
+
+    const metaOf = (w) => {
+      const when = w.lastDoneAt ? ` · last ${shortDate(w.lastDoneAt)}` : w.savedAt ? ` · saved ${shortDate(w.savedAt)}` : "";
+      return `${blocksOf(w) ? `${w.blocks.length} block${w.blocks.length === 1 ? "" : "s"} · ` : ""}${(w.exercises || []).length} moves${when}`;
+    };
+    function routineCard(w, opts) {
+      const o = opts || {};
+      const confirming = S.confirmRemove === w.id;
+      return `
+          <li class="mine-item${o.active ? " is-active" : ""}${S.flashId === w.id ? " flash" : ""}" data-wid="${esc(w.id)}">
+            <div class="mine-item-row">
+              <button type="button" class="mine-item-main" data-act="edit" data-id="${esc(w.id)}">
+                <span class="mine-item-name">${esc(w.name)}${HOOKS.coachBadge ? HOOKS.coachBadge(w) : ""}</span>
+                <span class="mine-item-meta">${esc(metaOf(w))}</span>
+              </button>
+              ${o.drill ? (o.active ? `<span class="cat-active-pill">✓ Active</span>` : `<button type="button" class="btn ghost btn-sm cat-make-active" data-act="cat-activate" data-id="${esc(w.id)}" data-cat="${esc(o.cat)}">Make active</button>`) : ""}
+            </div>
+            <div class="mine-item-actions">
+              ${HOOKS.hitItButton ? HOOKS.hitItButton(w) : ""}
+              <button type="button" class="btn ghost btn-sm" data-act="edit" data-id="${esc(w.id)}">Edit</button>
+              ${HOOKS.historyButton ? HOOKS.historyButton(w) : ""}
+              ${o.drill ? `<button type="button" class="btn ghost btn-sm${confirming ? " danger" : ""}" data-act="remove" data-id="${esc(w.id)}">${confirming ? "Tap to confirm" : "Remove"}</button>` : ""}
+            </div>
+            ${o.drill ? `<label class="cat-move">Body part <select class="cat-move-sel" data-id="${esc(w.id)}" aria-label="Body part for ${esc(w.name)}">${CATS.map((c) => `<option value="${c.id}"${c.id === o.cat ? " selected" : ""}>${esc(c.label)}</option>`).join("")}</select></label>` : ""}
+          </li>`;
+    }
+    function newBtnFor(c, cls) {
+      if (c === "other") return `<button type="button" class="btn ghost btn-sm ${cls || ""}" data-act="new-blank">+ Blank workout</button>`;
+      return `<button type="button" class="btn ghost btn-sm ${cls || ""}" data-act="new-split" data-split="${esc(c)}" data-fresh="1">+ New ${esc(catLabel(c))}</button>${
+        c === "hyrox" ? `<button type="button" class="btn ghost btn-sm ${cls || ""}" data-act="new-blocks">+ Block workout</button>` : ""
+      }`;
+    }
+
+    function renderCat(c) {
+      const list = inCat(c);
+      const act = activeOf(c);
+      return `
+      <header class="steal-head">
+        <button type="button" class="steal-back" data-act="cat-close">‹ Mine</button>
+        <p class="steal-kicker">Body part</p>
+        <h2 class="steal-title">${esc(catLabel(c))}</h2>
+        <p class="steal-sub">${list.length} routine${list.length === 1 ? "" : "s"} · the active one is what Mine home shows for ${esc(catLabel(c))}. Tap Make active to switch.</p>
+      </header>
+      ${HOOKS.resumeBanner ? HOOKS.resumeBanner() : ""}
+      ${
+        list.length
+          ? `<ul class="mine-list cat-list">${list.map((w) => routineCard(w, { drill: true, cat: c, active: act && act.id === w.id })).join("")}</ul>`
+          : `<p class="hint">No ${esc(catLabel(c))} routines yet.</p>`
+      }
+      <div class="cat-new-row">${newBtnFor(c, "")}</div>`;
+    }
+
+    HOOKS.renderMineHome = () => {
+      if (S.cat) return renderCat(S.cat);
+      const all = sortedWorkouts();
+      const shown = CATS.filter((c) => c.id !== "other" || inCat("other").length);
+      const secs = shown
+        .map((c) => {
+          const list = inCat(c.id);
+          const act = activeOf(c.id);
+          return `
+        <section class="cat-sec${act ? "" : " empty"}" data-cat="${esc(c.id)}">
+          <button type="button" class="cat-head" data-act="cat-open" data-cat="${esc(c.id)}">
+            <span class="cat-name">${esc(c.label)}</span>
+            <span class="cat-count">${list.length ? `${list.length} routine${list.length === 1 ? "" : "s"}` : "none yet"} ›</span>
+          </button>
+          ${
+            act
+              ? `<ul class="mine-list cat-active">${routineCard(act, { active: true, cat: c.id })}</ul>`
+              : `<div class="cat-empty"><span class="hint">No ${esc(c.label)} routine yet.</span>${newBtnFor(c.id, "")}</div>`
+          }
+        </section>`;
+        })
+        .join("");
+      const tpls = D.SPLITS.map(
+        (sp) => `
+        <button type="button" class="split-card${sp.id === "hyrox" ? " wide" : ""}" data-act="new-split" data-split="${esc(sp.id)}" data-fresh="1">
+          <span class="split-label">New ${esc(sp.label)}</span>
+          <span class="split-blurb">${esc(sp.blurb)} · starter from your kit</span>
+        </button>`
+      ).join("");
+      return `
+      <header class="steal-head">
+        <p class="steal-kicker">Builder</p>
+        <h2 class="steal-title">Mine</h2>
+        <p class="steal-sub">One active routine per body part. Tap a body part to see all its routines or switch the active one.</p>
+      </header>
+      ${HOOKS.resumeBanner ? HOOKS.resumeBanner() : ""}
+      ${
+        S.gymLoaded && !S.gym.length
+          ? `<button type="button" class="mine-nudge" data-act="go-gym">Mark the rack, bench, cables you actually have. Then a push day uses those, not a machine you don’t own.</button>`
+          : ""
+      }
+      <p class="steal-kicker mine-list-kicker">Your routines${all.length ? ` · ${all.length}/${MAX_WORKOUTS}` : ""}</p>
+      ${!S.workoutsLoaded && !all.length ? `<div class="mine-skel"></div>` : `<div class="cat-secs">${secs}</div>`}
+      <p class="steal-kicker mine-list-kicker">Templates · create new</p>
+      <p class="hint tpl-hint">Each one starts a brand-new routine — your saved ones stay as they are.</p>
+      <button type="button" class="btn secondary mine-blank mine-blocks" data-act="new-blocks">Block workout · Hyrox / cardio<small>For Time · Interval · EMOM · AMRAP</small></button>
+      <div class="split-grid">${tpls}</div>
+      <button type="button" class="btn secondary mine-blank" data-act="new-blank">Blank workout</button>`;
+    };
+
+    async function setActive(c, id) {
+      S.prefs = S.prefs || { activeByCat: {} };
+      S.prefs.activeByCat = { ...(S.prefs.activeByCat || {}), [c]: id };
+      const w = S.workouts.find((x) => x.id === id);
+      rerenderKeep();
+      try {
+        const where = await savePrefs();
+        toast(`${w ? w.name : "Routine"} is your active ${catLabel(c)}${where === "cloud" ? "" : " on this device"}`, "ok");
+      } catch (err) {
+        console.warn("[mine] prefs save failed", err);
+        toast("Couldn’t save to your account — kept on this device.", "err");
+      }
+    }
+    async function moveCat(id, c) {
+      const w = S.workouts.find((x) => x.id === id);
+      if (!w || !CAT_IDS.has(c)) return;
+      const from = catOf(w);
+      if (from === c) return;
+      w.category = c;
+      if (S.prefs && S.prefs.activeByCat && S.prefs.activeByCat[from] === id) {
+        delete S.prefs.activeByCat[from];
+        savePrefs().catch(() => {});
+      }
+      rerenderKeep();
+      try {
+        const where = await Store.saveWorkout(w, S.workouts);
+        toast(`Moved “${w.name}” to ${catLabel(c)}${where === "cloud" ? "" : " on this device"}`, "ok");
+      } catch (err) {
+        console.warn("[mine] move failed", err);
+        toast("Couldn’t save to your account — kept on this device.", "err");
+      }
+    }
+
+    const prevAction = HOOKS.onAction;
+    HOOKS.onAction = (act, el) => {
+      switch (act) {
+        case "cat-open":
+          S.cat = el.dataset.cat;
+          S.confirmRemove = null;
+          render();
+          window.scrollTo(0, 0);
+          return true;
+        case "cat-close":
+          S.cat = null;
+          render();
+          window.scrollTo(0, 0);
+          return true;
+        case "cat-activate":
+          setActive(el.dataset.cat, el.dataset.id);
+          return true;
+      }
+      return prevAction ? prevAction(act, el) : false;
+    };
+    document.addEventListener("change", (e) => {
+      const t = e.target;
+      if (t && t.classList && t.classList.contains("cat-move-sel")) moveCat(t.dataset.id, t.value);
     });
   })();
 
