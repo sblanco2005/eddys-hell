@@ -129,6 +129,7 @@ async function list(token) {
       id: q.id, type: "logParse", uid: q.uid, name: q.name, sessionId: q.sessionId, workoutId: q.workoutId,
       text: q.text || "", photoPath: q.photoPath || null, photoFile, sendToTrainer: q.sendToTrainer !== false,
       structure: q.structure || null,
+      blocks: q.blocks || null,
       plannedMoves: q.plannedMoves || [], routineText: routineOf(q), startedAt: q.startedAt || null, finishedAt: q.finishedAt || null, createdAt: q.createdAt || null,
       next: `node scripts/log-parse.mjs apply --id ${q.id} --json-file /workspace/logparse/${q.id}.json`,
     });
