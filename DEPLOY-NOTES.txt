@@ -569,3 +569,5 @@ Passkeys are per-domain: register Face ID separately on prod.
 - Finish with sets logged -> full routine + not-logged list; collapsible trainer preview on Finish.
 - Mid-workout "Send plan" header button (Hit it + Log after); Log after editable setup; queued log includes routine.
 - Hosting only via REST (deploy-stable-rest / SITE=eddy-s-hell) — no functions/rules changes. steal-data.js unchanged (Legs data untouched).
+
+2026-11-03  p27 Hyrox block builder → BETA only (eddy-s-hell-beta), release d3560ffb0f0807cb, cache-bust 20261103-steal-p27-hyroxblocks. Prod still p26 (6f9cf84fdc6f6ec7).
