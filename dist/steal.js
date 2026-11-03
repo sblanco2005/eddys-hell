@@ -160,6 +160,53 @@
       ? crypto.randomUUID()
       : "w" + Date.now().toString(36) + Math.random().toString(36).slice(2, 10);
   const MAX_WORKOUTS = 50;
+  // ——— p27: Blocks (Hyrox / cardio builder). workout.blocks = [{id, type, rounds, timeCapSec|null, workSec, restSec}];
+  // each move carries blockId; exercises stay one flat list ordered block by block, so Hit it / logging / sends keep working.
+  const BLOCK_TYPES = {
+    fortime: { label: "For Time", blurb: "Finish all exercises as fast as possible." },
+    interval: { label: "Interval", blurb: "Set work and rest times. Great for HIIT or Tabata-style training." },
+    emom: { label: "EMOM", blurb: "Every Minute On the Minute." },
+    amrap: { label: "AMRAP", blurb: "As Many Rounds/Reps As Possible." },
+  };
+  const blocksOf = (x) => (x && Array.isArray(x.blocks) && x.blocks.length ? JSON.parse(JSON.stringify(x.blocks)) : null);
+  const mmssB = (sec) => {
+    const t = Math.max(0, Math.round(Number(sec) || 0));
+    return Math.floor(t / 60) + ":" + String(t % 60).padStart(2, "0");
+  };
+  /** 'FOR TIME · 4 rounds · 10:00 cap' / 'INTERVAL · 8 rounds · 0:20 work / 0:10 rest' */
+  function blockDesc(b) {
+    const t = BLOCK_TYPES[b.type] || BLOCK_TYPES.fortime;
+    const r = Math.max(1, Number(b.rounds) || 1);
+    const bits = [t.label.toUpperCase()];
+    if (b.type === "emom") bits.push(`${r} min${r === 1 ? "" : "s"} (every ${mmssB(b.workSec || 60)})`);
+    else bits.push(`${r} round${r === 1 ? "" : "s"}${b.type === "amrap" ? " target" : ""}`);
+    if (b.type === "interval") bits.push(`${mmssB(b.workSec || 0)} work / ${mmssB(b.restSec || 0)} rest`);
+    if (b.timeCapSec > 0) bits.push(`${mmssB(b.timeCapSec)} ${b.type === "amrap" ? "time" : "cap"}`);
+    return bits.join(" · ");
+  }
+  const blockHead = (b, i) => `Block ${i + 1} · ${blockDesc(b)}`;
+  /** Moves ordered block by block (moves without a known block keep their place at the end). */
+  function orderByBlocks(exs, blocks) {
+    if (!blocks) return exs || [];
+    const ids = blocks.map((b) => b.id);
+    const out = [];
+    for (const id of ids) for (const e of exs || []) if (e.blockId === id) out.push(e);
+    for (const e of exs || []) if (!ids.includes(e.blockId)) out.push(e);
+    return out;
+  }
+  /** Compact block list for trainer/log docs. */
+  function blocksSummary(blocks, exs) {
+    if (!blocks) return null;
+    return blocks.map((b, i) => ({
+      n: i + 1,
+      type: b.type,
+      label: blockHead(b, i),
+      rounds: Math.max(1, Number(b.rounds) || 1),
+      timeCapSec: b.timeCapSec > 0 ? b.timeCapSec : null,
+      ...(b.type === "interval" || b.type === "emom" ? { workSec: Number(b.workSec) || 0, restSec: Number(b.restSec) || 0 } : {}),
+      moves: (exs || []).filter((e) => e.blockId === b.id).map((e) => e.name),
+    }));
+  }
   /** p21: same movement under another library name (e.g. "Bulgarian split squat" vs "Dumbbell Bulgarian split squat"). */
   const EQUIP_WORDS = /\b(dumbbells?|db|barbell|bb|kettlebells?|kb|cables?|machine|smith|bands?|ez[- ]?bar|trap[- ]?bar)\b/g;
   const moveKey = (m) => String((m && m.name) || "").toLowerCase().replace(EQUIP_WORDS, " ").replace(/[^a-z0-9]+/g, " ").trim();
@@ -505,7 +552,7 @@
     else if (HOOKS.renderView && (html = HOOKS.renderView(S.view))) {
       /* session / history (phase 3) */
     } else html = renderMineList();
-    return html + renderClip() + (HOOKS.renderReplace ? HOOKS.renderReplace() : "") + (HOOKS.renderPlanModal ? HOOKS.renderPlanModal() : "") + (HOOKS.renderLogAfter ? HOOKS.renderLogAfter() : "") + `<p class="steal-status" id="steal-status" hidden></p>`;
+    return html + renderClip() + (HOOKS.renderReplace ? HOOKS.renderReplace() : "") + (HOOKS.renderPlanModal ? HOOKS.renderPlanModal() : "") + (HOOKS.renderLogAfter ? HOOKS.renderLogAfter() : "") + (HOOKS.renderBlockSheets ? HOOKS.renderBlockSheets() : "") + `<p class="steal-status" id="steal-status" hidden></p>`;
   }
 
   function sortedWorkouts() {
@@ -536,7 +583,7 @@
           <li class="mine-item${S.flashId === w.id ? " flash" : ""}" data-wid="${esc(w.id)}">
             <button type="button" class="mine-item-main" data-act="edit" data-id="${esc(w.id)}">
               <span class="mine-item-name">${esc(w.name)}${HOOKS.coachBadge ? HOOKS.coachBadge(w) : ""}</span>
-              <span class="mine-item-meta">${(w.exercises || []).length} moves${esc(meta)}</span>
+              <span class="mine-item-meta">${blocksOf(w) ? `${w.blocks.length} block${w.blocks.length === 1 ? "" : "s"} · ` : ""}${(w.exercises || []).length} moves${esc(meta)}</span>
             </button>
             <div class="mine-item-actions">
               ${HOOKS.hitItButton ? HOOKS.hitItButton(w) : ""}
@@ -563,7 +610,8 @@
       ${items}
       <p class="steal-kicker mine-list-kicker">Templates · start fresh</p>
       <div class="split-grid">${splits}</div>
-      <button type="button" class="btn secondary mine-blank" data-act="new-blank">Blank workout</button>`;
+      <button type="button" class="btn secondary mine-blank" data-act="new-blank">Blank workout</button>
+      <button type="button" class="btn secondary mine-blank mine-blocks" data-act="new-blocks">Block workout · Hyrox / cardio<small>For Time · Interval · EMOM · AMRAP</small></button>`;
   }
 
   function renderExercise(ex, i, total) {
@@ -679,6 +727,7 @@
     const d = S.draft;
     const existing = !!d.id && S.workouts.some((w) => w.id === d.id);
     const empty = !d.exercises.length;
+    if (Array.isArray(d.blocks) && HOOKS.renderBlockEditor) return HOOKS.renderBlockEditor(d, existing, empty);
     const splitPicker = empty
       ? `
         <div class="split-grid compact">
@@ -805,7 +854,7 @@
   function persistDraft() {
     Store.writeLocal("draft", S.view === "edit" ? S.draft : null);
   }
-  const draftSig = (d) => JSON.stringify([d.name || "", d.notes || "", d.exercises || [], d.structure || null].concat(typeof d.logAfter === "boolean" ? [d.logAfter] : []));
+  const draftSig = (d) => JSON.stringify([d.name || "", d.notes || "", d.exercises || [], Array.isArray(d.blocks) ? { blocks: d.blocks } : d.structure || null].concat(typeof d.logAfter === "boolean" ? [d.logAfter] : []));
   function draftDirty(d) {
     if (!d) return false;
     return d._orig ? draftSig(d) !== d._orig : !!(d.exercises && d.exercises.length);
@@ -901,8 +950,12 @@
       id: d.id || uuid(),
       name: (d.name || "").trim() || "My workout",
       notes: d.notes || "",
-      exercises: d.exercises.map((e) => ({ ...e, setup: e.setup || "", reps: String(e.reps || "") })),
-      structure: d.structure && d.structure.type === "circuit" ? { ...d.structure } : null,
+      exercises: (blocksOf(d) ? orderByBlocks(d.exercises, d.blocks) : d.exercises).map((e) => {
+        const b = blocksOf(d) && d.blocks.find((x) => x.id === e.blockId);
+        return { ...e, setup: e.setup || "", reps: String(e.reps || ""), ...(b ? { sets: Math.max(1, Number(b.rounds) || 1) } : {}) };
+      }),
+      structure: !blocksOf(d) && d.structure && d.structure.type === "circuit" ? { ...d.structure } : null,
+      blocks: blocksOf(d),
       createdAt: (prev && prev.createdAt) || d.createdAt || now,
       savedAt: now,
       lastDoneAt: (prev && prev.lastDoneAt) || null,
@@ -964,7 +1017,7 @@
         if (el.dataset.fresh && S.view === "edit" && S.draft && draftDirty(S.draft) && !window.confirm(`Drop your unsaved changes to “${(S.draft.name || "this workout").trim()}” and start from the template?`)) return;
         const mine = !el.dataset.fresh && S.workouts.find((w) => nameKey(w.name) === nameKey(splitLabel(sp)));
         if (mine) {
-          openDraft(JSON.parse(JSON.stringify({ id: mine.id, name: mine.name, notes: mine.notes || "", exercises: mine.exercises || [], createdAt: mine.createdAt, structure: mine.structure || null })));
+          openDraft(JSON.parse(JSON.stringify({ id: mine.id, name: mine.name, notes: mine.notes || "", exercises: mine.exercises || [], createdAt: mine.createdAt, structure: mine.structure || null, blocks: blocksOf(mine) })));
           S.draft._fromSplit = sp;
           return render();
         }
@@ -974,7 +1027,7 @@
         return openDraft({ id: null, name: "My workout", notes: "", exercises: [] });
       case "edit": {
         const w = S.workouts.find((x) => x.id === el.dataset.id);
-        if (w) openDraft(JSON.parse(JSON.stringify({ id: w.id, name: w.name, notes: w.notes || "", exercises: w.exercises || [], createdAt: w.createdAt, structure: w.structure || null })));
+        if (w) openDraft(JSON.parse(JSON.stringify({ id: w.id, name: w.name, notes: w.notes || "", exercises: w.exercises || [], createdAt: w.createdAt, structure: w.structure || null, blocks: blocksOf(w) })));
         return;
       }
       case "remove":
@@ -1068,7 +1121,7 @@
         return render();
       case "open-twin": {
         const w = S.workouts.find((x) => x.id === el.dataset.id);
-        if (w) openDraft(JSON.parse(JSON.stringify({ id: w.id, name: w.name, notes: w.notes || "", exercises: w.exercises || [], createdAt: w.createdAt, structure: w.structure || null })));
+        if (w) openDraft(JSON.parse(JSON.stringify({ id: w.id, name: w.name, notes: w.notes || "", exercises: w.exercises || [], createdAt: w.createdAt, structure: w.structure || null, blocks: blocksOf(w) })));
         return;
       }
       case "back":
@@ -1271,6 +1324,23 @@
       const n = w.exercises.length;
       w = { ...w, exercises: w.exercises.map((e, i) => ({ ...e, sets: circ.rounds, supersetGroup: n > 1 ? "circuit" : undefined, restSeconds: i === n - 1 ? Number(circ.restBetweenRounds) || 0 : Number(circ.restBetweenMoves) || 0 })) };
     }
+    const blocks = !circ ? blocksOf(w) : null;
+    if (blocks) {
+      // p27: each block = one alternating group (round by round), sets = block rounds; Interval rest after each move.
+      const ord = orderByBlocks(w.exercises, blocks);
+      w = {
+        ...w,
+        exercises: ord.map((e) => {
+          const b = blocks.find((x) => x.id === e.blockId);
+          if (!b) return e;
+          const n = ord.filter((x) => x.blockId === b.id).length;
+          const o = { ...e, sets: Math.max(1, Math.min(30, Number(b.rounds) || 1)), restSeconds: b.type === "interval" ? Number(b.restSec) || 0 : 0 };
+          if (n > 1) o.supersetGroup = "blk-" + b.id;
+          else delete o.supersetGroup;
+          return o;
+        }),
+      };
+    }
     const unit = Store.readLocal("unit", "lb");
     const { map } = lastLogsFor(workoutId);
     const sess = {
@@ -1310,7 +1380,8 @@
       sess.structure = circ;
       sess.round = 1;
     }
-    if (!workoutId) sess.draft = { name: sess.name, notes: (w && w.notes) || "", exercises: w.exercises, structure: circ || null };
+    if (blocks) sess.blocks = blocks;
+    if (!workoutId) sess.draft = { name: sess.name, notes: (w && w.notes) || "", exercises: w.exercises, structure: circ || null, blocks: blocks || null };
     S.active = sess;
     S.leaveAsk = null;
     S.sessIdx = 0;
@@ -1467,7 +1538,8 @@
           : ""
       }`;
     };
-    const canSS = !sess.structure && exs.length > 1;
+    const canSS = !sess.structure && !sess.blocks && exs.length > 1;
+    const blkOf = (e) => (sess.blocks && e ? sess.blocks.findIndex((b) => b.id === e.blockId) : -1);
     const run = ssRunAt(exs, idx);
     const labels = ssLabels(exs);
     let setsHtml;
@@ -1490,7 +1562,7 @@
       }
       const after = exs[run.end + 1];
       setsHtml = `<div class="ss-block" style="--ss:${run.color}">
-          <p class="ss-head"><strong>Superset ${run.letter}</strong> · ${rounds} round${rounds === 1 ? "" : "s"} · rest ${restS}s after each round${nx ? ` · next: <span class="mono">${labels.get(exs[nx.i].id).label} set ${nx.set}</span>` : " · done ✓"}</p>
+          <p class="ss-head">${blkOf(exs[run.start]) >= 0 ? `<strong>${esc(blockHead(sess.blocks[blkOf(exs[run.start])], blkOf(exs[run.start])))}</strong> · each move once per round${restS ? ` · ${restS}s rest` : ""}` : `<strong>Superset ${run.letter}</strong> · ${rounds} round${rounds === 1 ? "" : "s"} · rest ${restS}s after each round`}${nx ? ` · next: <span class="mono">${labels.get(exs[nx.i].id).label} set ${nx.set}</span>` : " · done ✓"}</p>
           ${canSS ? `<div class="ss-sess-tools"><button type="button" class="ss-link on" data-act="sess-ss-unlink" data-i="${run.start}">⛓ Superset ${run.letter} · <u>Unlink</u></button>${
             after ? `<button type="button" class="ss-link" data-act="sess-ss" data-i="${run.end}">+ Add ${esc(after.name)}</button>` : ""
           }</div>` : ""}
@@ -1528,6 +1600,7 @@
           : ""
       }
       <article class="sess-card">
+        ${blkOf(ex) >= 0 && !run ? `<p class="blk-sess-head">${esc(blockHead(sess.blocks[blkOf(ex)], blkOf(ex)))}</p>` : ""}
         <p class="steal-kicker">${labels.get(ex.id) ? `<span class="ss-tag" style="--ss:${labels.get(ex.id).color}">${labels.get(ex.id).label}</span> ` : ""}${idx + 1} of ${exs.length} · ${esc(ex.muscle || "")}</p>
         <div class="sess-move-row"><h3 class="sess-move">${esc(ex.name)}</h3>
           <button type="button" class="ex-swap" data-act="repl-open" data-ctx="sess" data-ex="${esc(ex.id)}" aria-label="Replace ${esc(ex.name)}">⇄ Replace</button></div>
@@ -1583,6 +1656,7 @@
             return `<li class="hist-item">
                 <p class="hist-when">${esc(new Date(x.finishedAt).toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" }))}
                   <span class="hint">· ${dur} · ${sets} sets · ${esc(x.unit)}</span></p>
+                ${blocksOf(x) ? `<p class="hist-blocks">${x.blocks.map((b, i) => `<span class="blk-chip">${esc(blockHead(b, i))}</span>`).join("")}</p>` : ""}
                 ${HOOKS.histLogAfter ? HOOKS.histLogAfter(x, lines) : `<ul class="hist-moves">${lines || `<li><span class="hint">No sets logged</span></li>`}</ul>`}</li>`;
           })
           .join("")}</ul>`
@@ -1628,6 +1702,7 @@
           ? { label: `${ssl.get(e.id) ? ssl.get(e.id).label + " " : ""}${e.name}${e.swappedFrom ? ` (swapped from ${e.swappedFrom})` : ""}` }
           : {}),
         kind: k,
+        ...(e.blockId && sess.blocks ? { blockId: e.blockId } : {}),
         ...(k === "lift" ? { equip: equipOf(e) } : {}),
         ...(done.some((l) => l.extra) ? { addedSets: done.filter((l) => l.extra).length } : {}),
         sets: done.map((l) => {
@@ -1662,8 +1737,32 @@
         g.rounds = g.rounds.map((r) => r.replace(/ → /g, ", "));
         g.text = [g.title, ...g.rounds].join("\n");
       }
-    const movesText = movesTextFor(moves, supersets, (m) => `${m.label || m.name}: ${m.sets.map((st) => st.txt || shortSet(st, unit)).join(", ")}`);
+    let movesText = movesTextFor(moves, supersets, (m) => `${m.label || m.name}: ${m.sets.map((st) => st.txt || shortSet(st, unit)).join(", ")}`);
+    const blocks = Array.isArray(sess.blocks) && sess.blocks.length ? sess.blocks : null;
+    if (blocks) {
+      // p27: one section per block — header (type · rounds · cap) + what was done round by round
+      supersets.length = 0;
+      movesText = [];
+      const st1 = (st) => st.txt || shortSet(st, unit);
+      blocks.forEach((b, bi) => {
+        const ms = moves.filter((m) => m.blockId === b.id);
+        if (!ms.length) return;
+        movesText.push(blockHead(b, bi) + ":");
+        if (ms.length === 1) movesText.push(`${ms[0].name}: ${ms[0].sets.map(st1).join(", ")}`);
+        else {
+          const n = Math.max(...ms.map((m) => m.sets.length));
+          for (let r = 0; r < n; r++) movesText.push(`Round ${r + 1}: ` + ms.filter((m) => m.sets[r]).map((m) => `${m.name} ${st1(m.sets[r])}`).join(", "));
+        }
+      });
+      for (const m of moves) {
+        const bi = blocks.findIndex((b) => b.id === m.blockId);
+        delete m.superset, delete m.ssLabel, delete m.label;
+        if (bi >= 0) m.block = bi + 1;
+        else movesText.push(`${m.name}: ${m.sets.map(st1).join(", ")}`);
+      }
+    }
     return {
+      ...(blocks ? { blocks: blocksSummary(blocks, sess.exercises) } : {}),
       movesText,
       workoutName: sess.name,
       startedAt: sess.startedAt,
@@ -1931,7 +2030,7 @@
     const twinName = !w && S.workouts.some((x) => nameKey(x.name) === nameKey(sess.name));
     if (!w && draft && !twinName && S.workouts.length < MAX_WORKOUTS) {
       // Finishing an unsaved build logs it as a workout (same as Steal).
-      w = { id: uuid(), name: sess.name, notes: draft.notes || "", exercises: draft.exercises, structure: draft.structure || null, createdAt: sess.startedAt, savedAt: now, lastDoneAt: null };
+      w = { id: uuid(), name: sess.name, notes: draft.notes || "", exercises: draft.exercises, structure: draft.structure || null, blocks: blocksOf(draft), createdAt: sess.startedAt, savedAt: now, lastDoneAt: null };
       S.workouts = [w, ...S.workouts];
       sess.workoutId = w.id;
     }
@@ -2010,7 +2109,7 @@
     delete out.barbell;
     if (kindOf(se) === "lift") out.equip = equipOf(se);
     if (out.equip === "barbell") out.barLb = barLbOf(se);
-    if (sess.ssEdited && !sess.structure) {
+    if (sess.ssEdited && !sess.structure && !sess.blocks) {
       if (se.supersetGroup) out.supersetGroup = se.supersetGroup;
       else delete out.supersetGroup;
     }
@@ -2021,7 +2120,7 @@
     const wex = w.exercises || [];
     const ids = new Set(wex.map((e) => e.id));
     const sig = (exs) => ssRuns(exs).map((r) => exs.slice(r.start, r.end + 1).map((e) => e.id).join("+")).join("|");
-    const ssChanged = !!sess.ssEdited && !sess.structure && sig(sess.exercises.filter((e) => ids.has(e.id))) !== sig(wex);
+    const ssChanged = !!sess.ssEdited && !sess.structure && !sess.blocks && sig(sess.exercises.filter((e) => ids.has(e.id))) !== sig(wex);
     const eqChanged = sess.exercises.some((se) => {
       const we = wex.find((e) => e.id === se.id);
       if (!we || kindOf(se) !== "lift") return false;
@@ -2035,7 +2134,8 @@
       name: (d.name || "").trim() || "My workout",
       notes: d.notes || "",
       exercises: JSON.parse(JSON.stringify(d.exercises || [])).map((x) => ({ ...x, setup: x.setup || "", reps: String(x.reps || "") })),
-      structure: d.structure && d.structure.type === "circuit" ? { ...d.structure } : null,
+      structure: !blocksOf(d) && d.structure && d.structure.type === "circuit" ? { ...d.structure } : null,
+      blocks: blocksOf(d),
     };
     if (typeof d.logAfter === "boolean") e.logAfter = d.logAfter;
     return e;
@@ -2059,7 +2159,7 @@
       setOffer({ kind: "edits", workoutId: w.id, name: w.name, edits: ed });
     } else if (draft && !w) {
       const tw = S.workouts.find((x) => nameKey(x.name) === nameKey(sess.name));
-      setOffer({ kind: "template", twinId: tw ? tw.id : null, name: sess.name, sessionId: sess.id, edits: { name: sess.name, notes: draft.notes || "", exercises: draft.exercises.map((e) => routineCopy(e)), structure: draft.structure || null } });
+      setOffer({ kind: "template", twinId: tw ? tw.id : null, name: sess.name, sessionId: sess.id, edits: { name: sess.name, notes: draft.notes || "", exercises: draft.exercises.map((e) => routineCopy(e)), structure: draft.structure || null, blocks: blocksOf(draft) } });
     }
   }
   function offerBanner() {
@@ -2520,6 +2620,7 @@
       name: sess.name,
       fromSession: true,
       structure: circ,
+      blocks: blocksOf(sess),
       exercises: sess.exercises.map((e) => ({ ...e, sets: Array.isArray(e.logs) ? Math.max(1, e.logs.filter((l) => !l.extra).length) : Number(e.sets) || 1 })),
     };
   }
@@ -2528,12 +2629,12 @@
     if (pl.src === "session") return sessPlanSource(S.active);
     if (pl.src === "workout") {
       const w = S.workouts.find((x) => x.id === pl.id);
-      return w ? { workoutId: w.id, name: w.name, structure: w.structure && w.structure.type === "circuit" ? w.structure : null, exercises: (w.exercises || []).map((e) => normalizeEx(e, true)) } : null;
+      return w ? { workoutId: w.id, name: w.name, structure: w.structure && w.structure.type === "circuit" ? w.structure : null, blocks: blocksOf(w), exercises: orderByBlocks((w.exercises || []).map((e) => normalizeEx(e, true)), blocksOf(w)) } : null;
     }
     const d = S.draft;
     if (!d) return null;
     const existing = d.id && S.workouts.some((x) => x.id === d.id);
-    return { workoutId: existing ? d.id : null, name: (d.name || "").trim() || "My workout", exercises: d.exercises || [] };
+    return { workoutId: existing ? d.id : null, name: (d.name || "").trim() || "My workout", blocks: blocksOf(d), structure: !blocksOf(d) && d.structure && d.structure.type === "circuit" ? d.structure : null, exercises: orderByBlocks(d.exercises || [], blocksOf(d)) };
   }
   function planSummary(src) {
     const unit = Store.readLocal("unit", "lb");
@@ -2553,6 +2654,8 @@
         ...(e.muscle === "cardio" ? { cardio: true } : {}),
         ...(lift ? { equip: equipOf(e) } : {}),
       };
+      const bi = src.blocks ? src.blocks.findIndex((b) => b.id === e.blockId) : -1;
+      if (bi >= 0) Object.assign(m, { block: bi + 1, blockId: e.blockId, sets: Math.max(1, Number(src.blocks[bi].rounds) || 1), restSec: src.blocks[bi].type === "interval" ? Number(src.blocks[bi].restSec) || 0 : 0 });
       const sl = ssl.get(e.id);
       if (sl) Object.assign(m, { superset: sl.letter, ssLabel: sl.label, label: `${sl.label} ${e.name}` });
       if (lift && e.targetWeightLb > 0) {
@@ -2599,7 +2702,19 @@
     const lineOf = (m) => `${m.name}: ${m.sets} × ${tgt(m)}${m.targetPerSide != null ? ` (${fmtNum(m.targetPerSide)}/side)` : ""}${m.note ? ` — ${m.note}` : ""}`;
     const circ = src.structure && src.structure.type === "circuit" ? src.structure : null;
     let movesText;
-    if (circ) {
+    const blocks = Array.isArray(src.blocks) && src.blocks.length ? src.blocks : null;
+    if (blocks) {
+      // p27: header per block (type · rounds · cap / work-rest) + numbered moves with target + setup
+      movesText = [];
+      blocks.forEach((b, bi) => {
+        const ms = moves.filter((m) => m.block === bi + 1);
+        if (!ms.length) return;
+        movesText.push(blockHead(b, bi) + ":", ...ms.map((m, i) => `${i + 1}. ${m.name}: ${tgt(m)}${m.note ? ` — ${m.note}` : ""}`));
+      });
+      for (const m of moves) if (!m.block) movesText.push(lineOf(m));
+      supersets.length = 0;
+      for (const m of moves) delete m.superset, delete m.ssLabel, delete m.label;
+    } else if (circ) {
       const rounds = Math.max(1, Number(circ.rounds) || 1);
       const head = `Circuit · ${rounds} round${rounds === 1 ? "" : "s"} (each move once per round${circ.restBetweenRounds ? `, ${circ.restBetweenRounds}s rest between rounds` : ""}${circ.restBetweenMoves ? `, ${circ.restBetweenMoves}s between moves` : ""}):`;
       movesText = [head, ...moves.map((m, i) => `${i + 1}. ${m.name}: ${tgt(m)}${m.note ? ` — ${m.note}` : ""}`)];
@@ -2612,7 +2727,7 @@
       }
       movesText = movesTextFor(moves, supersets, lineOf);
     }
-    return { workoutName: src.name, workoutId: src.workoutId, unit, moves, supersets, movesText, note: "", plannedAt: new Date().toISOString(), ...(circ ? { structure: { type: "circuit", rounds: circ.rounds, restBetweenRounds: circ.restBetweenRounds || 0, restBetweenMoves: circ.restBetweenMoves || 0 } } : {}) };
+    return { workoutName: src.name, workoutId: src.workoutId, unit, moves, supersets, movesText, note: "", plannedAt: new Date().toISOString(), ...(blocks ? { blocks: blocksSummary(blocks, src.exercises) } : {}), ...(circ && !blocks ? { structure: { type: "circuit", rounds: circ.rounds, restBetweenRounds: circ.restBetweenRounds || 0, restBetweenMoves: circ.restBetweenMoves || 0 } } : {}) };
   }
   function renderPlanModal() {
     const pl = S.plan;
@@ -2636,7 +2751,8 @@
     }
     const sum = planSummary(src);
     const moves = sum.moves
-      .map((m) => {
+      .map((m, mi) => {
+        const bh = m.block && (mi === 0 || sum.moves[mi - 1].block !== m.block) && sum.blocks ? `<li class="plan-blk-head">${esc(sum.blocks[m.block - 1].label)}</li>` : "";
         const tgt = m.kind === "time" ? `${m.sets} × ${esc(m.targetReps)}` : `${m.sets} × ${esc(m.targetReps)}`;
         const wt =
           m.targetWeight != null
@@ -2644,7 +2760,7 @@
             : m.bodyweight
               ? " · BW"
               : "";
-        return `<li><span class="fin-move">${m.ssLabel ? `<span class="ss-tag">${esc(m.ssLabel)}</span> ` : ""}${esc(m.name)}</span>
+        return bh + `<li><span class="fin-move">${m.ssLabel ? `<span class="ss-tag">${esc(m.ssLabel)}</span> ` : ""}${esc(m.name)}</span>
           <span class="mono fin-sets">${tgt}${wt} · ${m.restSec}s rest</span>
           ${m.note ? `<span class="fin-sets plan-setup">${esc(m.note)}</span>` : ""}</li>`;
       })
@@ -2914,6 +3030,7 @@
     const nx = { ...base, sets: old.sets, restSeconds: old.restSeconds ?? base.restSeconds };
     if (editKind(nx) === "lift" && editKind(old) === "lift") nx.reps = String(migrateReps(old.reps));
     if (old.supersetGroup) nx.supersetGroup = old.supersetGroup;
+    if (old.blockId) nx.blockId = old.blockId;
     return normalizeEx(nx, true);
   }
   function replTarget() {
@@ -3166,6 +3283,8 @@
               S.repl.pick = m.id;
               rerenderKeep();
             }
+          } else if (f.where === "blk" && S.draft && HOOKS.blkAddLib) {
+            HOOKS.blkAddLib(m);
           } else if (S.draft) {
             S.draft.exercises = [...S.draft.exercises, normalizeEx(toExercise(m), true)];
             S.addQ = "";
@@ -3709,6 +3828,7 @@
           <div class="seg-pair st-seg" role="group">
             <button type="button" class="seg-btn${c ? "" : " on"}" data-act="st-type" data-t="straight" aria-pressed="${!c}">Straight sets</button>
             <button type="button" class="seg-btn${c ? " on" : ""}" data-act="st-type" data-t="circuit" aria-pressed="${!!c}">Circuit${c ? ` · ${c.rounds} rounds` : ""}</button>
+            <button type="button" class="seg-btn" data-act="blk-convert" aria-pressed="false">Blocks</button>
           </div>
           ${c ? `<div class="st-row">${step("st-rounds", c.rounds, "", "Rounds")}${step("st-rbr", c.restBetweenRounds || 0, "s", "Rest between rounds")}${step("st-rbm", c.restBetweenMoves || 0, "s", "Rest between moves")}</div>
             <p class="hint">Each move once per round, then repeat. Set each move's target below.</p>` : `<p class="hint">Each move: all its sets, then the next move.</p>`}
@@ -3740,6 +3860,16 @@
           <p class="hint">Each move once, then ${circ.restBetweenRounds ? `${circ.restBetweenRounds}s rest` : "straight into the next round"}${circ.restBetweenMoves ? ` · ${circ.restBetweenMoves}s between moves` : ""}.</p></div>` : ""}
       <ol class="la-plan">${exs
         .map((e, i) => {
+          const bi = sess.blocks ? sess.blocks.findIndex((b) => b.id === e.blockId) : -1;
+          if (bi >= 0) {
+            // p27: block header (type · rounds · cap) above its first move; moves numbered within the block
+            const first = i === 0 || exs[i - 1].blockId !== e.blockId;
+            const k = exs.slice(0, i + 1).filter((x) => x.blockId === e.blockId).length;
+            const r = e.restSeconds ?? 0;
+            return `${first ? `<li class="la-blk-head">${esc(blockHead(sess.blocks[bi], bi))}</li>` : ""}<li class="la-plan-item"><span class="la-plan-n mono">${k}</span><div class="la-plan-body"><p class="la-plan-name">${esc(e.name)}</p>
+              <p class="la-plan-meta mono">${esc(e.reps || "")}</p><input class="ex-setup la-setup" data-sf="setup" data-ex="${esc(e.id)}" value="${esc(e.setup || "")}" placeholder="Setup · damper · note" aria-label="Setup note for ${esc(e.name)}" /></div>
+              ${r > 0 ? `<button type="button" class="btn ghost btn-sm" data-act="la-rest" data-s="${r}">Rest ${r}s</button>` : ""}</li>`;
+          }
           if (circ) return `<li class="la-plan-item"><span class="la-plan-n mono">${i + 1}</span><div class="la-plan-body"><p class="la-plan-name">${esc(e.name)}</p>
               <p class="la-plan-meta mono">${esc(e.reps || "")}</p><input class="ex-setup la-setup" data-sf="setup" data-ex="${esc(e.id)}" value="${esc(e.setup || "")}" placeholder="Setup · damper · note" aria-label="Setup note for ${esc(e.name)}" /></div></li>`;
           const n = e.logs ? e.logs.length : Number(e.sets) || 1;
@@ -3927,7 +4057,7 @@
         w = workoutOf(sess);
         const twinName = !w && S.workouts.some((x) => nameKey(x.name) === nameKey(sess.name));
         if (!w && draft && !twinName && S.workouts.length < MAX_WORKOUTS) {
-          w = { id: uuid(), name: sess.name, notes: draft.notes || "", exercises: draft.exercises, structure: draft.structure || null, createdAt: sess.startedAt, savedAt: now, lastDoneAt: null };
+          w = { id: uuid(), name: sess.name, notes: draft.notes || "", exercises: draft.exercises, structure: draft.structure || null, blocks: blocksOf(draft), createdAt: sess.startedAt, savedAt: now, lastDoneAt: null };
           S.workouts = [w, ...S.workouts];
           sess.workoutId = w.id;
         }
@@ -3964,7 +4094,8 @@
           hasPhoto: !!la.photo,
           sendToTrainer: !!la.send,
           structure: sess.structure || null,
-          plannedMoves: sess.exercises.map((e) => ({ name: e.name, sets: e.logs ? e.logs.length : Number(e.sets) || 1, target: String(e.reps || ""), ...(e.setup ? { setup: String(e.setup).trim() } : {}) })),
+          blocks: blocksSummary(blocksOf(sess), sess.exercises),
+          plannedMoves: sess.exercises.map((e) => ({ name: e.name, sets: e.logs ? e.logs.length : Number(e.sets) || 1, target: String(e.reps || ""), ...(e.blockId && sess.blocks ? { block: sess.blocks.findIndex((b) => b.id === e.blockId) + 1 } : {}), ...(e.setup ? { setup: String(e.setup).trim() } : {}) })),
           routineText: (() => { try { const rs = sessPlanSource(sess); return rs ? planSummary(rs).movesText : []; } catch (_) { return []; } })(),
           startedAt: sess.startedAt,
           finishedAt: sess.finishedAt,
@@ -4135,6 +4266,419 @@
         }
       } catch (_) {}
     };
+  })();
+
+  // ——— p27: Block builder (Hyrox / cardio) — name → Add block (For Time / Interval / EMOM / AMRAP) → rounds + time cap →
+  // + Add exercise (search, tap to add, keep adding without leaving) ———
+  (function blockBuilder() {
+    Object.assign(S, { blk: null, blkAdd: null, blkQ: "", nameAsk: false });
+    const QUICK = ["row", "assault-run", "ski", "sled-push", "farmers-kb", "wall-ball", "burpee", "bb-jump", "slam", "box-jump", "kb-swing", "db-lunge"];
+    const TYPE_DEFAULTS = {
+      fortime: { rounds: 3, timeCapSec: 600, workSec: 40, restSec: 20 },
+      interval: { rounds: 8, timeCapSec: null, workSec: 40, restSec: 20 },
+      emom: { rounds: 10, timeCapSec: null, workSec: 60, restSec: 0 },
+      amrap: { rounds: 1, timeCapSec: 720, workSec: 40, restSec: 20 },
+    };
+    const inBlock = (d, bid) => (d.exercises || []).filter((e) => e.blockId === bid);
+    const step = (act, val, lbl) => `<div class="stepper blk-stepper"><button type="button" data-act="${act}" data-d="-1" aria-label="Less ${lbl}">−</button><span class="mono">${val}</span><button type="button" data-act="${act}" data-d="1" aria-label="More ${lbl}">+</button></div>`;
+    const metaOf = (b) => blockDesc(b).split(" · ").slice(1).join(" · ");
+
+    HOOKS.renderBlockEditor = (d, existing, empty) => {
+      const tw = nameTwin(d);
+      const blocks = d.blocks || [];
+      const cards = blocks
+        .map((b, i) => {
+          const t = BLOCK_TYPES[b.type] || BLOCK_TYPES.fortime;
+          const ms = inBlock(d, b.id);
+          const rows = ms
+            .map(
+              (e, k) => `<li class="blk-move" data-ex="${esc(e.id)}">
+                <div class="blk-move-top"><span class="blk-move-n mono">${k + 1}</span>
+                  <span class="blk-move-name">${esc(e.name)}<small>${esc(e.muscle || "")}${e.equipment ? " · " + esc(e.equipment) : ""}</small></span>
+                  <div class="ex-move"><button type="button" data-act="blk-mv" data-dir="-1" data-ex="${esc(e.id)}" ${k === 0 ? "disabled" : ""} aria-label="Move up">↑</button><button type="button" data-act="blk-mv" data-dir="1" data-ex="${esc(e.id)}" ${k >= ms.length - 1 ? "disabled" : ""} aria-label="Move down">↓</button></div>
+                  <button type="button" class="ex-x" data-act="rm-ex" data-ex="${esc(e.id)}" aria-label="Remove ${esc(e.name)}">×</button></div>
+                <div class="blk-move-fields">
+                  <label class="blk-fld"><span class="ex-lbl">${e.muscle === "cardio" ? "Target" : "Reps / target"}</span><input class="ex-reps mono" data-field="reps" data-ex="${esc(e.id)}" value="${esc(e.reps || "")}" placeholder="500m · 15 · 20 cal" aria-label="Target for ${esc(e.name)}" /></label>
+                  <label class="blk-fld grow"><span class="ex-lbl">Setup</span><input class="ex-setup" data-field="setup" data-ex="${esc(e.id)}" value="${esc(e.setup || "")}" placeholder="damper 6 · 20 lb ball" aria-label="Setup for ${esc(e.name)}" /></label>
+                </div></li>`
+            )
+            .join("");
+          return `<section class="blk-card" data-blk="${esc(b.id)}">
+              <div class="blk-top">
+                <button type="button" class="blk-sum" data-act="blk-edit" data-i="${i}" aria-label="Edit block ${i + 1} settings">
+                  <span class="blk-n">Block ${i + 1}</span><span class="blk-type">${esc(t.label.toUpperCase())}</span><span class="blk-meta">${esc(metaOf(b))}</span><span class="blk-chev">›</span></button>
+                <div class="ex-move"><button type="button" data-act="blk-move" data-i="${i}" data-dir="-1" ${i === 0 ? "disabled" : ""} aria-label="Move block up">↑</button><button type="button" data-act="blk-move" data-i="${i}" data-dir="1" ${i >= blocks.length - 1 ? "disabled" : ""} aria-label="Move block down">↓</button></div>
+              </div>
+              ${rows ? `<ol class="blk-moves">${rows}</ol>` : `<p class="hint blk-empty">No exercises yet.</p>`}
+              <button type="button" class="blk-add-ex" data-act="blk-add-ex" data-b="${esc(b.id)}">＋ ADD EXERCISE</button>
+            </section>`;
+        })
+        .join("");
+      return `
+      <header class="steal-head">
+        <button type="button" class="steal-back" data-act="back">${existing ? "‹ Mine" : "‹ Back · don’t save"}</button>
+        <p class="steal-kicker">Workout template · blocks</p>
+        <input class="steal-title-input" data-field="name" value="${esc(d.name)}" aria-label="Workout name" maxlength="80" />
+        <p class="steal-sub">${blocks.length ? `${blocks.length} block${blocks.length === 1 ? "" : "s"} · ${d.exercises.length} moves` : "Add a block and pick its settings."}</p>
+      </header>
+      ${tw ? `<div class="twin-note warn"><span><strong>New ${esc(d.name)}</strong> — you already have “${esc(tw.name)}”. Saving asks whether to replace it or keep both.</span></div>` : ""}
+      ${HOOKS.coachCard && existing ? HOOKS.coachCard(d.id) : ""}
+      ${HOOKS.logAfterToggle && !empty ? HOOKS.logAfterToggle(d) : ""}
+      <div class="blk-list">${cards}</div>
+      <button type="button" class="btn accent wide-btn blk-new" data-act="blk-new">⊕ ADD BLOCK</button>
+      <div class="editor-actions">
+        ${HOOKS.hitItDraftButton ? HOOKS.hitItDraftButton(d, existing) : ""}
+        <button type="button" class="btn ghost wide-btn" data-act="back">${existing ? "Back to Mine" : "Discard"}</button>
+        ${blocks.length ? `<button type="button" class="btn ghost wide-btn" data-act="blk-flatten">Switch to a plain move list</button>` : ""}
+        ${existing ? `<button type="button" class="btn ghost wide-btn danger" data-act="remove-draft">${S.confirmRemove === d.id ? "Tap to confirm remove" : "Remove workout"}</button>` : ""}
+      </div>
+      <div class="save-bar-spacer" aria-hidden="true"></div>
+      ${renderSaveBar(d, existing, empty)}`;
+    };
+
+    function resultsHtml(q) {
+      const d = S.draft;
+      const bid = S.blkAdd;
+      const counts = new Map();
+      for (const e of inBlock(d, bid)) counts.set(e.libId || e.name, (counts.get(e.libId || e.name) || 0) + 1);
+      let list;
+      if (String(q || "").trim()) {
+        const seen = new Set();
+        list = searchLib(q)
+          .map((x) => ({ ...x, s: x.r * 20 + (x.m.muscle === "cardio" ? 0 : 6) + (fits(x.m, S.gym) ? 0 : 3) }))
+          .sort((a, b) => a.s - b.s || a.i - b.i)
+          .map((x) => x.m)
+          .filter((m) => (seen.has(m.name.toLowerCase()) ? false : (seen.add(m.name.toLowerCase()), true)))
+          .slice(0, 40);
+      } else list = QUICK.map((id) => LIB_BY_ID.get(id)).filter(Boolean);
+      const items = list
+        .map((m) => {
+          const n = counts.get(m.id) || 0;
+          return `<button type="button" class="add-move repl-opt blk-pick${n ? " added" : ""}" data-act="blk-pick" data-lib="${esc(m.id)}">
+            <span class="repl-name">${esc(m.name)}<small>${esc(m.muscle)} · ${esc(m.equipment)}</small></span>${n ? `<span class="blk-added-tag">✓ Added${n > 1 ? ` ×${n}` : ""}</span>` : `<span class="blk-plus">＋</span>`}</button>`;
+        })
+        .join("");
+      return (String(q || "").trim() ? "" : `<p class="steal-kicker">Hyrox staples</p>`) + (items || `<p class="hint">No moves match “${esc(q)}”.</p>`) + offerCustom(q, "blk", guessMuscle(q || "", "cardio"));
+    }
+    function chipsHtml() {
+      const d = S.draft;
+      const bi = (d.blocks || []).findIndex((b) => b.id === S.blkAdd);
+      const ms = inBlock(d, S.blkAdd);
+      return `<span class="blk-chips-k">Block ${bi + 1} · ${ms.length} move${ms.length === 1 ? "" : "s"}</span>${ms.map((e) => `<span class="blk-chip">${esc(e.name)}</span>`).join("")}`;
+    }
+    function addLib(m) {
+      const d = S.draft;
+      if (!d || !m || !S.blkAdd) return;
+      const ex = normalizeEx(toExercise(m), true);
+      ex.blockId = S.blkAdd;
+      const b = d.blocks.find((x) => x.id === S.blkAdd);
+      if (b) ex.sets = Math.max(1, Number(b.rounds) || 1);
+      d.exercises = orderByBlocks([...d.exercises, ex], d.blocks);
+      persistDraft();
+      // update in place so the search box (and keyboard) stay put — add the next one right away
+      const box = document.querySelector(".blk-results");
+      if (box) box.innerHTML = resultsHtml(S.blkQ);
+      const chips = document.querySelector(".blk-chips");
+      if (chips) chips.innerHTML = chipsHtml();
+      const fl = document.querySelector(".blk-flash");
+      if (fl) {
+        fl.querySelector(".blk-flash-name").textContent = m.name;
+        fl.classList.remove("on");
+        void fl.offsetWidth;
+        fl.classList.add("on");
+        clearTimeout(addLib._t);
+        addLib._t = setTimeout(() => fl.classList.remove("on"), 1100);
+      }
+      const inp = document.querySelector(".blk-search");
+      if (inp && S.blkQ) inp.focus({ preventScroll: true });
+    }
+    HOOKS.blkAddLib = (m) => {
+      addLib(m);
+      S.blkQ = "";
+      rerenderKeep();
+    };
+
+    HOOKS.renderBlockSheets = () => {
+      const d = S.draft;
+      if (S.view !== "edit" || !d || !Array.isArray(d.blocks)) return "";
+      if (S.nameAsk)
+        return `<div class="eh-modal blk-modal blk-name-modal" role="dialog" aria-modal="true" aria-labelledby="blk-name-t">
+          <div class="eh-modal-backdrop" data-act="blk-name-done"></div>
+          <div class="eh-modal-card blk-card-sm"><h3 id="blk-name-t" class="fin-title">Workout name</h3>
+            <input class="blk-name-in" data-field="name" value="${esc(d.name || "")}" maxlength="80" aria-label="Workout name" enterkeyhint="done" />
+            <button type="button" class="btn accent wide-btn" data-act="blk-name-done">Done</button></div></div>`;
+      if (S.blk && S.blk.step === "type") {
+        const cur = S.blk.b.type;
+        return `<div class="eh-modal blk-modal" role="dialog" aria-modal="true" aria-labelledby="blk-type-t">
+          <div class="eh-modal-backdrop" data-act="blk-cancel"></div>
+          <div class="eh-modal-card blk-sheet">
+            <div class="blk-sheet-head"><button type="button" class="steal-back" data-act="${S.blk.fromSettings ? "blk-back-settings" : "blk-cancel"}">‹</button><h3 id="blk-type-t">Block type</h3><span></span></div>
+            <div class="blk-types">${Object.entries(BLOCK_TYPES)
+              .map(([k, t]) => `<button type="button" class="blk-type-opt${k === cur ? " on" : ""}" data-act="blk-type" data-t="${k}" aria-pressed="${k === cur}"><span><strong>${esc(t.label)}</strong><small>${esc(t.blurb)}</small></span>${k === cur ? `<span class="blk-check">✓</span>` : ""}</button>`)
+              .join("")}
+              <button type="button" class="blk-type-opt" disabled><span><strong>Rest</strong><small>Rest between two blocks — coming soon.</small></span></button></div>
+          </div></div>`;
+      }
+      if (S.blk && S.blk.step === "settings") {
+        const b = S.blk.b;
+        const t = BLOCK_TYPES[b.type] || BLOCK_TYPES.fortime;
+        const capOn = b.timeCapSec > 0;
+        const cap = capOn ? b.timeCapSec : b._cap || TYPE_DEFAULTS[b.type].timeCapSec || 600;
+        return `<div class="eh-modal blk-modal" role="dialog" aria-modal="true" aria-labelledby="blk-set-t">
+          <div class="eh-modal-backdrop" data-act="blk-cancel"></div>
+          <div class="eh-modal-card blk-sheet">
+            <div class="blk-sheet-head"><button type="button" class="steal-back" data-act="blk-cancel">✕</button><h3 id="blk-set-t">Block${S.blk.i >= 0 ? ` ${S.blk.i + 1}` : ""}</h3><span></span></div>
+            <p class="steal-kicker">Settings</p>
+            <div class="blk-set">
+              <button type="button" class="blk-set-row blk-set-type" data-act="blk-step-type"><span><strong>${esc(t.label)}</strong><small>${esc(t.blurb)}</small></span><span class="blk-chev">›</span></button>
+              <div class="blk-set-row"><span>${b.type === "emom" ? "Minutes" : b.type === "amrap" ? "Target rounds" : "Rounds"}</span>${step("blk-rounds", Math.max(1, Number(b.rounds) || 1), "rounds")}</div>
+              ${b.type === "interval" ? `<div class="blk-set-row"><span>Work</span>${step("blk-work", mmssB(b.workSec), "work")}</div><div class="blk-set-row"><span>Rest</span>${step("blk-rest", mmssB(b.restSec), "rest")}</div>` : ""}
+              ${b.type === "emom" ? `<div class="blk-set-row"><span>Every</span>${step("blk-work", mmssB(b.workSec || 60), "interval")}</div>` : ""}
+              <div class="blk-set-row"><span>${b.type === "amrap" ? "Time" : "Time cap"}</span><span class="blk-cap">${capOn ? step("blk-cap", mmssB(cap), "time cap") : `<span class="mono blk-cap-off">${mmssB(cap)}</span>`}
+                <button type="button" class="blk-toggle${capOn ? " on" : ""}" data-act="blk-cap-toggle" role="switch" aria-checked="${capOn}" aria-label="Time cap"><span></span></button></span></div>
+            </div>
+            <div class="blk-sheet-actions">
+              <button type="button" class="btn accent wide-btn blk-commit" data-act="blk-commit">${S.blk.i >= 0 ? "SAVE" : "ADD"}</button>
+              ${S.blk.i >= 0 ? `<button type="button" class="btn ghost wide-btn danger" data-act="blk-remove">${S.blk.confirmRm ? "Tap to confirm — removes its moves" : "Remove block"}</button>` : ""}
+            </div>
+          </div></div>`;
+      }
+      if (S.blkAdd && d.blocks.some((b) => b.id === S.blkAdd))
+        return `<div class="eh-modal blk-modal blk-add" role="dialog" aria-modal="true" aria-label="Add exercise">
+          <div class="eh-modal-backdrop" data-act="blk-add-done"></div>
+          <div class="eh-modal-card blk-sheet blk-add-sheet">
+            <div class="blk-search-row"><input class="repl-search blk-search" type="search" data-field="blk-q" value="${esc(S.blkQ || "")}" placeholder="Search — e.g. Row" aria-label="Search exercises" autocomplete="off" enterkeyhint="search" />
+              <button type="button" class="btn accent btn-sm" data-act="blk-add-done">Done</button></div>
+            <div class="blk-chips">${chipsHtml()}</div>
+            <div class="blk-results">${resultsHtml(S.blkQ)}</div>
+            <div class="blk-flash" aria-live="polite"><span class="blk-flash-ck">✓</span><strong>Added</strong><span class="blk-flash-name"></span></div>
+          </div></div>`;
+      S.blkAdd = null;
+      return "";
+    };
+
+    const focusSoon = (sel) => setTimeout(() => {
+      const el = document.querySelector(sel);
+      if (el) {
+        el.focus({ preventScroll: true });
+        if (el.select && sel === ".blk-name-in") el.select();
+      }
+    }, 30);
+    const prevAction = HOOKS.onAction;
+    HOOKS.onAction = (act, el) => {
+      const d = S.draft;
+      switch (act) {
+        case "new-blocks":
+          openDraft({ id: null, name: "My workout", notes: "", exercises: [], blocks: [] });
+          S.nameAsk = true;
+          S.blk = null;
+          S.blkAdd = null;
+          render();
+          focusSoon(".blk-name-in");
+          return true;
+        case "blk-name-done":
+          S.nameAsk = false;
+          if (d && !String(d.name || "").trim()) d.name = "My workout";
+          persistDraft();
+          rerenderKeep();
+          return true;
+        case "blk-convert": {
+          if (!d) return true;
+          const c = d.structure && d.structure.type === "circuit" ? d.structure : null;
+          const id = uuid();
+          const rounds = c ? Number(c.rounds) || 1 : Math.max(1, ...d.exercises.map((e) => Number(e.sets) || 1));
+          d.blocks = [{ id, type: "fortime", rounds, timeCapSec: null, workSec: 40, restSec: 20 }];
+          d.exercises.forEach((e) => {
+            e.blockId = id;
+            delete e.supersetGroup;
+          });
+          d.structure = null;
+          persistDraft();
+          rerenderKeep();
+          return true;
+        }
+        case "blk-flatten": {
+          if (!d) return true;
+          if (!window.confirm("Switch to a plain move list? Block types, rounds and time caps are dropped (moves stay).")) return true;
+          d.exercises.forEach((e) => {
+            const b = d.blocks.find((x) => x.id === e.blockId);
+            if (b) e.sets = Math.max(1, Number(b.rounds) || 1);
+            delete e.blockId;
+          });
+          d.blocks = null;
+          persistDraft();
+          rerenderKeep();
+          return true;
+        }
+        case "blk-new":
+          S.blk = { step: "type", i: -1, b: { type: "fortime", ...TYPE_DEFAULTS.fortime } };
+          rerenderKeep();
+          return true;
+        case "blk-edit": {
+          const i = Number(el.dataset.i);
+          if (!d || !d.blocks[i]) return true;
+          S.blk = { step: "settings", i, b: { ...d.blocks[i] } };
+          rerenderKeep();
+          return true;
+        }
+        case "blk-step-type":
+          if (S.blk) Object.assign(S.blk, { step: "type", fromSettings: true });
+          rerenderKeep();
+          return true;
+        case "blk-back-settings":
+          if (S.blk) S.blk.step = "settings";
+          rerenderKeep();
+          return true;
+        case "blk-type": {
+          if (!S.blk) return true;
+          const t = el.dataset.t;
+          if (!BLOCK_TYPES[t]) return true;
+          if (t !== S.blk.b.type) S.blk.b = { ...S.blk.b, type: t, ...(S.blk.i < 0 ? TYPE_DEFAULTS[t] : {}) };
+          if (t === "emom" && !(S.blk.b.workSec > 0)) S.blk.b.workSec = 60;
+          S.blk.step = "settings";
+          rerenderKeep();
+          return true;
+        }
+        case "blk-rounds":
+        case "blk-work":
+        case "blk-rest":
+        case "blk-cap": {
+          if (!S.blk) return true;
+          const b = S.blk.b;
+          const dd = Number(el.dataset.d) || 0;
+          if (act === "blk-rounds") b.rounds = Math.max(1, Math.min(50, (Number(b.rounds) || 1) + dd));
+          if (act === "blk-work") b.workSec = Math.max(5, Math.min(600, (Number(b.workSec) || 0) + dd * (b.type === "emom" ? 15 : 5)));
+          if (act === "blk-rest") b.restSec = Math.max(0, Math.min(600, (Number(b.restSec) || 0) + dd * 5));
+          if (act === "blk-cap") b.timeCapSec = Math.max(30, Math.min(3 * 3600, (Number(b.timeCapSec) || 600) + dd * (b.timeCapSec >= 600 || (b.timeCapSec >= 300 && dd > 0) ? 60 : 30)));
+          rerenderKeep();
+          return true;
+        }
+        case "blk-cap-toggle": {
+          if (!S.blk) return true;
+          const b = S.blk.b;
+          if (b.timeCapSec > 0) {
+            b._cap = b.timeCapSec;
+            b.timeCapSec = null;
+          } else b.timeCapSec = b._cap || TYPE_DEFAULTS[b.type].timeCapSec || 600;
+          rerenderKeep();
+          return true;
+        }
+        case "blk-commit": {
+          if (!S.blk || !d) return true;
+          const { _cap, ...b } = S.blk.b;
+          if (!(b.timeCapSec > 0)) b.timeCapSec = null;
+          const isNew = S.blk.i < 0;
+          if (isNew) {
+            b.id = uuid();
+            d.blocks = [...d.blocks, b];
+          } else {
+            d.blocks = d.blocks.map((x, i) => (i === S.blk.i ? { ...b, id: x.id } : x));
+            for (const e of d.exercises) if (e.blockId === d.blocks[S.blk.i].id) e.sets = Math.max(1, Number(b.rounds) || 1);
+          }
+          S.blk = null;
+          persistDraft();
+          if (isNew) {
+            // straight into + Add exercise for the new block
+            S.blkAdd = b.id;
+            S.blkQ = "";
+            rerenderKeep();
+            focusSoon(".blk-search");
+          } else rerenderKeep();
+          return true;
+        }
+        case "blk-cancel":
+          S.blk = null;
+          rerenderKeep();
+          return true;
+        case "blk-remove": {
+          if (!S.blk || !d || S.blk.i < 0) return true;
+          if (!S.blk.confirmRm) {
+            S.blk.confirmRm = true;
+            rerenderKeep();
+            return true;
+          }
+          const id = d.blocks[S.blk.i].id;
+          d.blocks = d.blocks.filter((x) => x.id !== id);
+          d.exercises = d.exercises.filter((e) => e.blockId !== id);
+          S.blk = null;
+          persistDraft();
+          rerenderKeep();
+          return true;
+        }
+        case "blk-move": {
+          if (!d) return true;
+          const i = Number(el.dataset.i);
+          const j = i + Number(el.dataset.dir);
+          if (!d.blocks[i] || !d.blocks[j]) return true;
+          const arr = d.blocks.slice();
+          [arr[i], arr[j]] = [arr[j], arr[i]];
+          d.blocks = arr;
+          d.exercises = orderByBlocks(d.exercises, d.blocks);
+          persistDraft();
+          rerenderKeep();
+          return true;
+        }
+        case "blk-mv": {
+          if (!d) return true;
+          const ex = d.exercises.find((e) => e.id === el.dataset.ex);
+          if (!ex) return true;
+          const ms = inBlock(d, ex.blockId);
+          const k = ms.indexOf(ex);
+          const o = ms[k + Number(el.dataset.dir)];
+          if (!o) return true;
+          const arr = d.exercises.slice();
+          const a = arr.indexOf(ex);
+          const bI = arr.indexOf(o);
+          [arr[a], arr[bI]] = [arr[bI], arr[a]];
+          d.exercises = arr;
+          persistDraft();
+          rerenderKeep();
+          return true;
+        }
+        case "blk-add-ex":
+          S.blkAdd = el.dataset.b;
+          S.blkQ = "";
+          S.customForm = null;
+          rerenderKeep();
+          focusSoon(".blk-search");
+          return true;
+        case "blk-pick":
+          addLib(LIB_BY_ID.get(el.dataset.lib));
+          return true;
+        case "blk-add-done": {
+          const bid = S.blkAdd;
+          S.blkAdd = null;
+          S.blkQ = "";
+          S.customForm = null;
+          render();
+          const card = bid && document.querySelector(`.blk-card[data-blk="${CSS.escape(bid)}"]`);
+          if (card && card.scrollIntoView) card.scrollIntoView({ block: "center" });
+          return true;
+        }
+      }
+      return prevAction ? prevAction(act, el) : false;
+    };
+    const prevInput = HOOKS.onInput;
+    HOOKS.onInput = (e) => {
+      const t = e.target;
+      if (t.dataset && t.dataset.field === "blk-q") {
+        S.blkQ = t.value;
+        const box = document.querySelector(".blk-results");
+        if (box) box.innerHTML = resultsHtml(S.blkQ);
+        return true;
+      }
+      return prevInput ? prevInput(e) : false;
+    };
+    // keep the search field focused (keyboard up) while tapping results; Enter closes the name prompt
+    document.addEventListener("mousedown", (e) => {
+      if (e.target.closest && e.target.closest(".blk-add .blk-pick")) e.preventDefault();
+    });
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" && e.target && e.target.classList && e.target.classList.contains("blk-name-in")) {
+        e.preventDefault();
+        HOOKS.onAction("blk-name-done", e.target);
+      }
+    });
   })();
 
   window.EddysMine = { setTab, getTab: () => tab, _state: S, _hooks: () => HOOKS };
