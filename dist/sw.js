@@ -1,7 +1,7 @@
 /* Eddy's Hell — Web Push service worker. Cache-bust via Hosting headers. */
 /* eslint-disable no-undef */
 // SW version — bump to force an update on installed Home Screen apps.
-const EH_SW_VERSION = "20261103-steal-p28-minereorg";
+const EH_SW_VERSION = "20261105-steal-p29-minebuildhit";
 self.addEventListener("install", (event) => {
   self.skipWaiting();
 });

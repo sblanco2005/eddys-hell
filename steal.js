@@ -779,6 +779,7 @@
           return `<div class="twin-note"><span>This is your saved “${esc(d.name)}”. Changes save to it.</span><button type="button" class="btn ghost btn-sm" data-act="new-split" data-split="${esc(d._fromSplit)}" data-fresh="1">Start from the ${esc(splitLabel(d._fromSplit))} template instead</button></div>`;
         return "";
       })()}
+      ${renderEditorTopActions(d, existing, empty)}
       ${HOOKS.coachCard && existing ? HOOKS.coachCard(d.id) : ""}
       ${HOOKS.logAfterToggle && !empty ? HOOKS.logAfterToggle(d) : ""}
       ${!empty && HOOKS.structureSection ? HOOKS.structureSection(d) : ""}
@@ -826,13 +827,25 @@
       ? (dirty ? "Unsaved changes · Hit it uses them for this workout only" : `Your “${esc(d.name || "routine")}” · saved`)
       : twin
       ? `Template · you already have “${esc(twin.name)}”`
-      : "Hit it to try it now, or save it to Mine";
+      : "Hit it makes it active & starts · or Save to Mine";
     return `<div class="save-bar" role="region" aria-label="Save routine">
         <div class="save-bar-top"><span class="save-bar-note${dirty && !empty ? " dirty" : ""}">${note}</span>${
           existing ? `<button type="button" class="save-bar-link" data-act="save-copy" ${empty ? "disabled" : ""}>Save as new</button>` : ""
         }</div>
         <div class="save-bar-row">
           <button type="button" class="btn secondary" data-act="save" ${empty || (existing && !dirty) ? "disabled" : ""}>${existing ? "Save changes" : "Save routine"}</button>
+          <button type="button" class="btn accent" data-act="hit-now" ${empty ? "disabled" : ""}>Hit it</button>
+        </div>
+      </div>`;
+  }
+
+  /** p29: Save + Hit it under the editor header (Hyrox-like upper actions), mirrored by the sticky bottom save-bar. */
+  function renderEditorTopActions(d, existing, empty) {
+    if (S.saveChoice && nameTwin(d)) return "";
+    return `<div class="editor-top-actions" role="region" aria-label="Save or Hit it">
+        <p class="editor-top-hint">${empty ? "Add moves, then Save or Hit it" : existing ? "Save changes, or Hit it to train" : "Customize, then Save or Hit it"}</p>
+        <div class="save-bar-row">
+          <button type="button" class="btn secondary" data-act="save" ${empty || (existing && !draftDirty(d)) ? "disabled" : ""}>${existing ? "Save changes" : "Save routine"}</button>
           <button type="button" class="btn accent" data-act="hit-now" ${empty ? "disabled" : ""}>Hit it</button>
         </div>
       </div>`;
@@ -968,6 +981,7 @@
     S.workouts = idx >= 0 ? S.workouts.map((x) => (x.id === w.id ? w : x)) : [w, ...S.workouts];
     S.flashId = w.id;
     if (!prev && !hit && HOOKS.landCat) HOOKS.landCat(w);
+    if (hit && HOOKS.activateOnHit) HOOKS.activateOnHit(w);
     closeEditor();
     if (!hit) {
       // p20: land on the saved routine in Mine home so the change is visible right away.
@@ -2312,13 +2326,19 @@
         }
         case "hit-now":
         case "hit-draft": {
-          // p21: start right away from what's in the editor — no save, no prompt. Unsaved edits on a saved routine are
-          // used for this workout only; after Finish we offer to save them to the routine.
+          // p29: Hit it from the builder — new draft saves first then starts; existing starts with editor edits for this
+          // workout only. Either way the routine becomes the active one for its body part (default until Make active).
           const d = S.draft;
           if (!d || !d.exercises.length) return true;
           const existing = d.id && S.workouts.some((x) => x.id === d.id);
-          const edits = existing && draftDirty(d) ? routineEditsOf(d) : null;
-          startSession(d, existing ? d.id : null);
+          if (!existing) {
+            saveDraft(null, { hit: true });
+            return true;
+          }
+          const edits = draftDirty(d) ? routineEditsOf(d) : null;
+          const saved = S.workouts.find((x) => x.id === d.id);
+          if (HOOKS.activateOnHit) HOOKS.activateOnHit(saved || d);
+          startSession(d, d.id);
           if (S.active && edits) {
             S.active.routineEdits = edits;
             persistActive();
@@ -4365,6 +4385,7 @@
         <p class="steal-sub">${blocks.length ? `${blocks.length} block${blocks.length === 1 ? "" : "s"} · ${d.exercises.length} moves` : "Add a block and pick its settings."}</p>
       </header>
       ${tw ? `<div class="twin-note warn"><span><strong>New ${esc(d.name)}</strong> — you already have “${esc(tw.name)}”. Saving asks whether to replace it or keep both.</span></div>` : ""}
+      ${renderEditorTopActions(d, existing, empty)}
       ${HOOKS.coachCard && existing ? HOOKS.coachCard(d.id) : ""}
       ${HOOKS.logAfterToggle && !empty ? HOOKS.logAfterToggle(d) : ""}
       <div class="blk-list">${cards}</div>
@@ -4744,7 +4765,7 @@
     });
   })();
 
-  // ——— p28: Mine home = body-part sections (one ACTIVE routine each, drill down to all) + Templates that only create new ———
+  // ——— p28/p29: Mine home = Hit it·active (body-part) vs Build a new routine; builder Save/Hit it up top; Hit it activates ———
   // Storage: workout.category (push|pull|legs|full|hyrox|other) on users/{uid}/workouts/{id} — only written when set from a
   // template or moved by hand; otherwise inferred (name → blocks → muscles). Active pick per body part lives in
   // users/{uid}/gym/minePrefs {activeByCat:{push:id,…}} (+ local mirror); missing/stale → most recently done/saved in that part.
@@ -4798,6 +4819,15 @@
       const c = catOf(w);
       S.cat = inCat(c).length > 1 ? c : null;
     };
+    // Hit it from the builder (or after save-then-hit) pins this routine as the active default for its body part.
+    HOOKS.activateOnHit = (w) => {
+      if (!w || !w.id) return;
+      const c = catOf(w);
+      S.prefs = S.prefs || { activeByCat: {} };
+      if (S.prefs.activeByCat && S.prefs.activeByCat[c] === w.id) return;
+      S.prefs.activeByCat = { ...(S.prefs.activeByCat || {}), [c]: w.id };
+      savePrefs().catch((err) => console.warn("[mine] activateOnHit prefs failed", err));
+    };
 
     async function savePrefs() {
       Store.writeLocal("prefs", S.prefs);
@@ -4840,7 +4870,7 @@
                 <span class="mine-item-name">${esc(w.name)}${HOOKS.coachBadge ? HOOKS.coachBadge(w) : ""}</span>
                 <span class="mine-item-meta">${esc(metaOf(w))}</span>
               </button>
-              ${o.drill ? (o.active ? `<span class="cat-active-pill">✓ Active</span>` : `<button type="button" class="btn ghost btn-sm cat-make-active" data-act="cat-activate" data-id="${esc(w.id)}" data-cat="${esc(o.cat)}">Make active</button>`) : ""}
+              ${o.active ? `<span class="cat-active-pill">✓ Active</span>` : o.drill ? `<button type="button" class="btn ghost btn-sm cat-make-active" data-act="cat-activate" data-id="${esc(w.id)}" data-cat="${esc(o.cat)}">Make active</button>` : ""}
             </div>
             <div class="mine-item-actions">
               ${HOOKS.hitItButton ? HOOKS.hitItButton(w) : ""}
@@ -4866,7 +4896,7 @@
         <button type="button" class="steal-back" data-act="cat-close">‹ Mine</button>
         <p class="steal-kicker">Body part</p>
         <h2 class="steal-title">${esc(catLabel(c))}</h2>
-        <p class="steal-sub">${list.length} routine${list.length === 1 ? "" : "s"} · the active one is what Mine home shows for ${esc(catLabel(c))}. Tap Make active to switch.</p>
+        <p class="steal-sub">${list.length} routine${list.length === 1 ? "" : "s"} · active is the default Hit it on Mine home until you Make active on another.</p>
       </header>
       ${HOOKS.resumeBanner ? HOOKS.resumeBanner() : ""}
       ${
@@ -4908,9 +4938,9 @@
       ).join("");
       return `
       <header class="steal-head">
-        <p class="steal-kicker">Builder</p>
+        <p class="steal-kicker">Mine</p>
         <h2 class="steal-title">Mine</h2>
-        <p class="steal-sub">One active routine per body part. Tap a body part to see all its routines or switch the active one.</p>
+        <p class="steal-sub">Hit your active routine, or build a new one. Active stays the default until you Make active on another.</p>
       </header>
       ${HOOKS.resumeBanner ? HOOKS.resumeBanner() : ""}
       ${
@@ -4918,13 +4948,18 @@
           ? `<button type="button" class="mine-nudge" data-act="go-gym">Mark the rack, bench, cables you actually have. Then a push day uses those, not a machine you don’t own.</button>`
           : ""
       }
-      <p class="steal-kicker mine-list-kicker">Your routines${all.length ? ` · ${all.length}/${MAX_WORKOUTS}` : ""}</p>
-      ${!S.workoutsLoaded && !all.length ? `<div class="mine-skel"></div>` : `<div class="cat-secs">${secs}</div>`}
-      <p class="steal-kicker mine-list-kicker">Templates · create new</p>
-      <p class="hint tpl-hint">Each one starts a brand-new routine — your saved ones stay as they are.</p>
-      <button type="button" class="btn secondary mine-blank mine-blocks" data-act="new-blocks">Block workout · Hyrox / cardio<small>For Time · Interval · EMOM · AMRAP</small></button>
-      <div class="split-grid">${tpls}</div>
-      <button type="button" class="btn secondary mine-blank" data-act="new-blank">Blank workout</button>`;
+      <section class="mine-zone mine-zone-hit">
+        <p class="steal-kicker mine-list-kicker">Hit it · active${all.length ? ` · ${all.length}/${MAX_WORKOUTS}` : ""}</p>
+        <p class="hint tpl-hint">One active per body part — Hit it, Send plan, Edit, or History. Tap a body part to switch which is active.</p>
+        ${!S.workoutsLoaded && !all.length ? `<div class="mine-skel"></div>` : `<div class="cat-secs">${secs}</div>`}
+      </section>
+      <section class="mine-zone mine-zone-build">
+        <p class="steal-kicker mine-list-kicker">Build a new routine</p>
+        <p class="hint tpl-hint">Customize a starter (same as Hyrox), then <strong>Save</strong> or <strong>Hit it</strong> up top. Saving keeps your current active; Hit it makes this one active and starts.</p>
+        <button type="button" class="btn secondary mine-blank mine-blocks" data-act="new-blocks">Block workout · Hyrox / cardio<small>For Time · Interval · EMOM · AMRAP</small></button>
+        <div class="split-grid">${tpls}</div>
+        <button type="button" class="btn secondary mine-blank" data-act="new-blank">Blank workout</button>
+      </section>`;
     };
 
     async function setActive(c, id) {

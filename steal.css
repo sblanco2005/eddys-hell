@@ -631,3 +631,24 @@ body:not(.has-bnav) .save-bar { bottom: 0; padding-bottom: calc(10px + var(--saf
 .cat-move select { font: inherit; font-size: 0.85rem; color: var(--text); background: var(--bg-elev); border: 1px solid var(--border); border-radius: 8px; padding: 6px 8px; }
 .cat-new-row { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
 .tpl-hint { margin: -4px 0 4px; }
+
+
+/* p29: Mine Hit it vs Build zones + editor upper Save/Hit it */
+.editor-top-actions {
+  display: flex; flex-direction: column; gap: 8px;
+  margin: 4px 0 14px; padding: 12px;
+  border: 1px solid var(--border-strong, var(--border));
+  border-radius: calc(var(--radius) + 2px);
+  background: rgba(255, 77, 46, 0.06);
+}
+.editor-top-hint { margin: 0; font-size: 0.82rem; color: var(--text-dim); font-weight: 600; }
+.editor-top-actions .save-bar-row .btn { min-height: 48px; font-size: 1rem; font-weight: 700; }
+.mine-zone { display: flex; flex-direction: column; gap: 8px; margin-top: 6px; }
+.mine-zone-hit { padding-bottom: 8px; }
+.mine-zone-build {
+  margin-top: 10px; padding-top: 14px;
+  border-top: 1px solid var(--border-strong, var(--border));
+}
+.mine-zone-build .steal-kicker { color: var(--text); }
+.mine-zone-build .split-card { opacity: 0.95; }
+.cat-active .mine-item-actions .btn.accent { min-width: 5.5em; font-weight: 800; }
