@@ -572,3 +572,11 @@ Passkeys are per-domain: register Face ID separately on prod.
 
 2026-11-03  p27 Hyrox block builder → BETA only (eddy-s-hell-beta), release d3560ffb0f0807cb, cache-bust 20261103-steal-p27-hyroxblocks. Prod still p26 (6f9cf84fdc6f6ec7).
 2026-11-03  p28 typeable block times + Mine home body-part sections/active routine → BETA only, release c0b434cbd63f4148, cache-bust 20261103-steal-p28-minereorg. Prod still p26.
+
+## Beta p29 — Mine build vs Hit it (2026-11-05 ~11:10 AM ET)
+- Release: 1dfde53f2827d27b · cache-bust 20261105-steal-p29-minebuildhit
+- Mine home: "Hit it · active" (body-part cards, Active pill) vs "Build a new routine" (templates)
+- Builder: Save + Hit it under header (strength + Hyrox blocks) + sticky bottom bar
+- Hit it from builder activates that routine for its body part; new drafts save-then-hit
+- Save alone still does not steal active (lands via landCat when another exists)
+- Prod untouched · local commit on beta-steal-merge (not pushed)
