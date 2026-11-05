@@ -569,3 +569,18 @@ Passkeys are per-domain: register Face ID separately on prod.
 - Finish with sets logged -> full routine + not-logged list; collapsible trainer preview on Finish.
 - Mid-workout "Send plan" header button (Hit it + Log after); Log after editable setup; queued log includes routine.
 - Hosting only via REST (deploy-stable-rest / SITE=eddy-s-hell) — no functions/rules changes. steal-data.js unchanged (Legs data untouched).
+
+2026-11-03  p27 Hyrox block builder → BETA only (eddy-s-hell-beta), release d3560ffb0f0807cb, cache-bust 20261103-steal-p27-hyroxblocks. Prod still p26 (6f9cf84fdc6f6ec7).
+2026-11-03  p28 typeable block times + Mine home body-part sections/active routine → BETA only, release c0b434cbd63f4148, cache-bust 20261103-steal-p28-minereorg. Prod still p26.
+
+## Beta p29 — Mine build vs Hit it (2026-11-05 ~11:10 AM ET)
+- Release: 1dfde53f2827d27b · cache-bust 20261105-steal-p29-minebuildhit
+- Mine home: "Hit it · active" (body-part cards, Active pill) vs "Build a new routine" (templates)
+- Builder: Save + Hit it under header (strength + Hyrox blocks) + sticky bottom bar
+- Hit it from builder activates that routine for its body part; new drafts save-then-hit
+- Save alone still does not steal active (lands via landCat when another exists)
+- Prod untouched · local commit on beta-steal-merge (not pushed)
+
+## 2026-11-05 ~3:56 PM ET — promote p27+p28+p29 to prod (build prod-steal-20261105a-p29, PROD hosting only; beta stays on 20261105-steal-p29-minebuildhit, same code)
+- Since prod-steal-20261029a-p26: p27 Hyrox/cardio block builder; p28 typeable block times + Mine body-part active sections; p29 Hit it·active vs Build a new routine, editor Save/Hit it up top, Hit it activates.
+- Hosting only via REST (deploy-stable-rest / SITE=eddy-s-hell) — release 9e15948527aee786. No functions/rules changes. No user data / Legs changes. No git push.

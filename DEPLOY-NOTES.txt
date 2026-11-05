@@ -580,3 +580,7 @@ Passkeys are per-domain: register Face ID separately on prod.
 - Hit it from builder activates that routine for its body part; new drafts save-then-hit
 - Save alone still does not steal active (lands via landCat when another exists)
 - Prod untouched · local commit on beta-steal-merge (not pushed)
+
+## 2026-11-05 ~3:56 PM ET — promote p27+p28+p29 to prod (build prod-steal-20261105a-p29, PROD hosting only; beta stays on 20261105-steal-p29-minebuildhit, same code)
+- Since prod-steal-20261029a-p26: p27 Hyrox/cardio block builder; p28 typeable block times + Mine body-part active sections; p29 Hit it·active vs Build a new routine, editor Save/Hit it up top, Hit it activates.
+- Hosting only via REST (deploy-stable-rest / SITE=eddy-s-hell) — release 9e15948527aee786. No functions/rules changes. No user data / Legs changes. No git push.
