@@ -74,48 +74,167 @@
       );
       return "cloud";
     },
+    seedBases(list) {
+      const bases = this.readLocal("workoutBases", null) || {};
+      let dirty = false;
+      for (const w of list || []) {
+        if (w && w.id && !w.pendingCloud && !bases[w.id]) {
+          bases[w.id] = clean({ ...w, pendingCloud: null });
+          dirty = true;
+        }
+      }
+      if (dirty) this.writeLocal("workoutBases", bases);
+    },
     async loadWorkouts(extra) {
       const local = this.readLocal("workouts", null);
       const c = await this.cloud();
       if (!c) return local || [];
-      const snap = await c.fs.getDocs(c.fs.collection(c.db, "users", c.uid, "workouts"));
+      const snap = await withTimeout(c.fs.getDocs(c.fs.collection(c.db, "users", c.uid, "workouts")), 10000);
       const list = [];
       snap.forEach((d) => list.push({ ...d.data(), id: d.id }));
-      // p14: a local edit newer than the cloud copy (save made offline / before this load finished) wins and is re-sent.
-      const ts = (w) => Date.parse((w && (w.updatedAt || w.savedAt)) || "") || 0;
       const byId = new Map(list.map((w) => [w.id, w]));
       const deleted = new Set(this.readLocal("deletedWorkouts", []) || []);
+      const pendingDeletes = this.readLocal("pendingDeletes", []) || [];
+      if (pendingDeletes.length) {
+        const stillPending = [];
+        for (const id of pendingDeletes) {
+          byId.delete(id);
+          try {
+            await withTimeout(c.fs.deleteDoc(c.fs.doc(c.db, "users", c.uid, "workouts", id)), 8000);
+          } catch (_) {
+            stillPending.push(id);
+          }
+        }
+        this.writeLocal("pendingDeletes", stillPending);
+      }
+      const ts = (w) => Date.parse((w && (w.updatedAt || w.savedAt)) || "") || 0;
+      // Deduplicate local + in-memory copies by id, preferring pendingCloud copies.
+      const localById = new Map();
       for (const lw of [...(local || []), ...(extra || [])]) {
         if (!lw || !lw.id || deleted.has(lw.id)) continue;
-        const cw = byId.get(lw.id);
-        if (cw ? ts(lw) > ts(cw) : lw.pendingCloud) {
-          byId.set(lw.id, lw);
-          c.fs.setDoc(c.fs.doc(c.db, "users", c.uid, "workouts", lw.id), clean({ ...lw, pendingCloud: null })).catch(() => {});
+        const prev = localById.get(lw.id);
+        if (!prev || (lw.pendingCloud && !prev.pendingCloud) || (!!lw.pendingCloud === !!prev.pendingCloud && ts(lw) > ts(prev))) {
+          localById.set(lw.id, lw);
         }
       }
-      const out = [...byId.values()].map((w) => ({ ...w, pendingCloud: null }));
+      const bases = this.readLocal("workoutBases", null) || {};
+      // Sync ONLY pendingCloud local workouts; non-pending local copies never overwrite server.
+      for (const lw of localById.values()) {
+        if (!lw.pendingCloud) continue;
+        const cw = byId.get(lw.id);
+        const base = bases[lw.id] || null;
+        if (!cw) {
+          // Missing on server: if it existed before (base present), another device deleted it — do not resurrect.
+          if (base) {
+            delete bases[lw.id];
+            continue;
+          }
+          const up = clean({ ...lw, pendingCloud: null });
+          byId.set(lw.id, up);
+          try {
+            await withTimeout(c.fs.setDoc(c.fs.doc(c.db, "users", c.uid, "workouts", lw.id), up), 8000);
+            bases[lw.id] = clean(up);
+          } catch (_) {
+            byId.set(lw.id, { ...lw, pendingCloud: true });
+          }
+          continue;
+        }
+        const merged = mergeWorkout(base, lw, cw, { preferServerOnConflict: false });
+        if (sameWorkout(merged, cw)) {
+          byId.set(lw.id, cw);
+          bases[lw.id] = clean(cw);
+        } else {
+          const now = new Date().toISOString();
+          const up = clean({ ...merged, pendingCloud: null, updatedAt: now });
+          byId.set(lw.id, up);
+          try {
+            await withTimeout(c.fs.setDoc(c.fs.doc(c.db, "users", c.uid, "workouts", lw.id), up), 8000);
+            bases[lw.id] = clean(up);
+          } catch (_) {
+            byId.set(lw.id, { ...lw, pendingCloud: true });
+          }
+        }
+      }
+      const out = [];
+      for (const w of byId.values()) {
+        if (w.pendingCloud) out.push(w);
+        else {
+          const synced = { ...w, pendingCloud: null };
+          bases[w.id] = clean(synced);
+          out.push(synced);
+        }
+      }
+      for (const id of Object.keys(bases)) if (!byId.has(id)) delete bases[id];
+      this.writeLocal("workoutBases", bases);
       this.writeLocal("workouts", out);
       return out;
     },
-    async saveWorkout(w, all) {
-      // stamp updatedAt on the in-memory copy too, so local vs cloud can be compared on the next load
+    async saveWorkout(w, all, opts) {
+      const bases = this.readLocal("workoutBases", null) || {};
+      const base = (opts && opts.base) || bases[w.id] || null;
       const now = new Date().toISOString();
       w.updatedAt = now;
-      const mark = (x) => (x.id === w.id ? Object.assign(x, { updatedAt: now }) : x);
-      (all || []).forEach(mark);
+      w.pendingCloud = true;
+      const applyInList = (doc) => {
+        Object.keys(w).forEach((k) => { if (!(k in doc)) delete w[k]; });
+        Object.assign(w, doc);
+        if (Array.isArray(all)) {
+          for (let i = 0; i < all.length; i++) if (all[i] && all[i].id === w.id) all[i] = w;
+        }
+      };
+      applyInList({ ...w, updatedAt: now, pendingCloud: true });
       this.writeLocal("workouts", (all || []).map((x) => (x.id === w.id ? { ...x, pendingCloud: true } : x)));
       const c = await this.cloud();
       if (!c) return "device";
-      await c.fs.setDoc(c.fs.doc(c.db, "users", c.uid, "workouts", w.id), clean({ ...w, pendingCloud: null, updatedAt: now }));
+      const ref = c.fs.doc(c.db, "users", c.uid, "workouts", w.id);
+      const snap = await withTimeout(c.fs.getDoc(ref), 8000);
+      const deleted = new Set(this.readLocal("deletedWorkouts", []) || []);
+      if (!snap.exists()) {
+        if (deleted.has(w.id) || (base && !(opts && opts.replace))) {
+          delete bases[w.id];
+          this.writeLocal("workoutBases", bases);
+          const filtered = (all || []).filter((x) => x && x.id !== w.id);
+          if (Array.isArray(all)) { all.length = 0; all.push(...filtered); }
+          this.writeLocal("workouts", filtered);
+          return "cloud";
+        }
+        const up = clean({ ...w, pendingCloud: null, updatedAt: now });
+        await withTimeout(c.fs.setDoc(ref, up), 8000);
+        applyInList(up);
+        bases[w.id] = clean(up);
+        this.writeLocal("workoutBases", bases);
+        this.writeLocal("workouts", all);
+        return "cloud";
+      }
+      const cw = { ...snap.data(), id: w.id };
+      const merged = mergeWorkout(base, w, cw, opts);
+      if (sameWorkout(merged, cw)) {
+        const synced = { ...cw, pendingCloud: null };
+        applyInList(synced);
+        bases[w.id] = clean(synced);
+        this.writeLocal("workoutBases", bases);
+        this.writeLocal("workouts", all);
+        return "cloud";
+      }
+      const up = clean({ ...merged, pendingCloud: null, updatedAt: now });
+      await withTimeout(c.fs.setDoc(ref, up), 8000);
+      applyInList(up);
+      bases[w.id] = clean(up);
+      this.writeLocal("workoutBases", bases);
       this.writeLocal("workouts", all);
       return "cloud";
     },
     async deleteWorkout(id, all) {
       this.writeLocal("workouts", all);
-      this.writeLocal("deletedWorkouts", [...(this.readLocal("deletedWorkouts", []) || []), id].slice(-50));
+      this.writeLocal("deletedWorkouts", [...new Set([...(this.readLocal("deletedWorkouts", []) || []), id])].slice(-50));
+      this.writeLocal("pendingDeletes", [...new Set([...(this.readLocal("pendingDeletes", []) || []), id])].slice(-50));
+      const bases = this.readLocal("workoutBases", null) || {};
+      delete bases[id];
+      this.writeLocal("workoutBases", bases);
       const c = await this.cloud();
       if (!c) return "device";
-      await c.fs.deleteDoc(c.fs.doc(c.db, "users", c.uid, "workouts", id));
+      await withTimeout(c.fs.deleteDoc(c.fs.doc(c.db, "users", c.uid, "workouts", id)), 8000);
+      this.writeLocal("pendingDeletes", (this.readLocal("pendingDeletes", []) || []).filter((x) => x !== id));
       return "cloud";
     },
   };
@@ -154,6 +273,131 @@
   /** Firestore rejects undefined — strip it (JSON round-trip). */
   function clean(o) {
     return JSON.parse(JSON.stringify(o));
+  }
+  function withTimeout(p, ms) {
+    let t;
+    return Promise.race([
+      p,
+      new Promise((_, rej) => {
+        t = setTimeout(() => rej(new Error("timeout")), ms);
+      }),
+    ]).finally(() => clearTimeout(t));
+  }
+  function stableJson(v) {
+    if (v === null || typeof v !== "object") return JSON.stringify(v);
+    if (Array.isArray(v)) return "[" + v.map(stableJson).join(",") + "]";
+    const ks = Object.keys(v).filter((k) => v[k] !== undefined).sort();
+    return "{" + ks.map((k) => JSON.stringify(k) + ":" + stableJson(v[k])).join(",") + "}";
+  }
+  const eqVal = (a, b) => stableJson(a === undefined ? null : a) === stableJson(b === undefined ? null : b);
+  function sameWorkout(a, b) {
+    if (!a || !b) return false;
+    const strip = (w) => {
+      const o = { ...w };
+      delete o.updatedAt;
+      delete o.pendingCloud;
+      return o;
+    };
+    return stableJson(strip(a)) === stableJson(strip(b));
+  }
+  function maxIso(a, b) {
+    if (!a) return b || null;
+    if (!b) return a;
+    return (Date.parse(a) || 0) >= (Date.parse(b) || 0) ? a : b;
+  }
+  function mergeExercise(b, l, s, preferServer) {
+    const out = { ...s };
+    const keys = new Set([...Object.keys(b || {}), ...Object.keys(l || {}), ...Object.keys(s || {})]);
+    for (const k of keys) {
+      if (k === "id") continue;
+      const lv = l ? l[k] : undefined;
+      const sv = s ? s[k] : undefined;
+      const bv = b ? b[k] : undefined;
+      const lc = !eqVal(lv, bv);
+      const sc = !eqVal(sv, bv);
+      let pick = sv;
+      if (lc && !sc) pick = lv;
+      else if (lc && sc) pick = eqVal(lv, sv) ? sv : preferServer ? sv : lv;
+      if (pick === undefined) delete out[k];
+      else out[k] = pick;
+    }
+    return out;
+  }
+  function mergeExercises(baseExs, localExs, serverExs, preferServer) {
+    if (eqVal(localExs, baseExs)) return clean(serverExs);
+    if (eqVal(serverExs, baseExs)) return clean(localExs);
+    const bMap = new Map(baseExs.map((e) => [e.id, e]));
+    const lMap = new Map(localExs.map((e) => [e.id, e]));
+    const sMap = new Map(serverExs.map((e) => [e.id, e]));
+    const baseIds = new Set(bMap.keys());
+    const sharedB = baseExs.filter((e) => lMap.has(e.id) && sMap.has(e.id)).map((e) => e.id);
+    const sharedL = localExs.filter((e) => bMap.has(e.id) && sMap.has(e.id)).map((e) => e.id);
+    const localReordered = !eqVal(sharedL, sharedB);
+    const out = [];
+    const seen = new Set();
+    const resolve = (id) => {
+      const b = bMap.get(id), l = lMap.get(id), s = sMap.get(id);
+      if (l && s) return b ? mergeExercise(b, l, s, preferServer) : clean(preferServer ? s : l);
+      if (l && !s) {
+        if (!baseIds.has(id)) return clean(l); // local added
+        // removed on server: keep only if local modified it and user edit wins
+        return !eqVal(l, b) && !preferServer ? clean(l) : null;
+      }
+      if (!l && s) {
+        if (!baseIds.has(id)) return clean(s); // server added
+        // removed locally: keep only if server modified it and preferServer
+        return !eqVal(s, b) && preferServer ? clean(s) : null;
+      }
+      return null;
+    };
+    const primary = localReordered ? localExs : serverExs;
+    const secondary = localReordered ? serverExs : localExs;
+    for (const e of primary) {
+      if (seen.has(e.id)) continue;
+      seen.add(e.id);
+      const r = resolve(e.id);
+      if (r) out.push(r);
+    }
+    for (const e of secondary) {
+      if (seen.has(e.id)) continue;
+      seen.add(e.id);
+      const r = resolve(e.id);
+      if (r) out.push(r);
+    }
+    return out;
+  }
+  function mergeWorkout(base, local, server, opts) {
+    if (opts && opts.replace) return clean(local);
+    const preferServer = !!(opts && opts.preferServerOnConflict);
+    if (!base) {
+      if (preferServer) return clean(server);
+      const out = clean(local);
+      out.createdAt = server.createdAt || local.createdAt;
+      out.lastDoneAt = maxIso(local.lastDoneAt, server.lastDoneAt);
+      out.savedAt = maxIso(local.savedAt, server.savedAt);
+      if (server.coachRepsFrom && !local.coachRepsFrom) out.coachRepsFrom = server.coachRepsFrom;
+      return out;
+    }
+    const out = clean(server);
+    const topKeys = ["name", "notes", "structure", "blocks", "category", "logAfter", "coachRepsFrom"];
+    for (const k of topKeys) {
+      const lc = !eqVal(local[k], base[k]);
+      const sc = !eqVal(server[k], base[k]);
+      let pick = server[k];
+      if (lc && !sc) pick = local[k];
+      else if (lc && sc) {
+        if (eqVal(local[k], server[k])) pick = server[k];
+        else if (k === "coachRepsFrom") pick = server[k];
+        else pick = preferServer ? server[k] : local[k];
+      }
+      if (pick === undefined) delete out[k];
+      else out[k] = clean(pick);
+    }
+    out.createdAt = server.createdAt || local.createdAt;
+    out.lastDoneAt = maxIso(local.lastDoneAt, server.lastDoneAt);
+    out.savedAt = !eqVal(local.savedAt, base.savedAt) ? maxIso(local.savedAt, server.savedAt) : (server.savedAt || local.savedAt);
+    out.exercises = mergeExercises(base.exercises || [], local.exercises || [], server.exercises || [], preferServer);
+    return out;
   }
   const uuid = () =>
     window.crypto && crypto.randomUUID
@@ -900,6 +1144,13 @@
   function openDraft(d) {
     d.exercises = (d.exercises || []).map((e) => normalizeEx(e, true));
     d._orig = draftSig(d);
+    if (d.id) {
+      const prev = S.workouts.find((w) => w.id === d.id);
+      const b = { ...(prev || {}), ...d };
+      delete b._orig;
+      delete b._base;
+      d._base = clean(b);
+    }
     S.draft = d;
     S.view = "edit";
     S.addOpen = false;
@@ -997,7 +1248,7 @@
     setStatus(msg, "ok");
     toast(msg, "ok");
     try {
-      const where = await Store.saveWorkout(w, S.workouts);
+      const where = await Store.saveWorkout(w, S.workouts, { base: d._base || null, replace: mode === "update" && !d._base });
       if (where !== "cloud") {
         setStatus(`${msg} on this device`, "ok");
         toast(`${msg} on this device`, "ok");
@@ -1336,7 +1587,7 @@
     // p25: Arni's coach targets (e.g. Pushdown 3x10) become the plan's sets/reps → Hit it prefill
     if (workoutId && HOOKS.applyCoachTargets) {
       const saved = S.workouts.find((x) => x.id === workoutId);
-      if (saved && HOOKS.applyCoachTargets(saved)) Store.saveWorkout(saved, S.workouts).catch((err) => console.warn("[coach] targets save failed", err));
+      if (saved && HOOKS.applyCoachTargets(saved)) Store.saveWorkout(saved, S.workouts, { preferServerOnConflict: true }).catch((err) => console.warn("[coach] targets save failed", err));
       if (saved && w !== saved && w.coachRepsFrom !== saved.coachRepsFrom) {
         w = { ...w, id: workoutId, exercises: w.exercises.map((e) => ({ ...e })) };
         HOOKS.applyCoachTargets(w);
@@ -1400,6 +1651,7 @@
         };
       }),
     };
+    sess._origTargets = Object.fromEntries(sess.exercises.map((e) => [e.id, { setup: e.setup || "", reps: String(e.reps || ""), sets: e.logs.length }]));
     if (circ) {
       sess.structure = circ;
       sess.round = 1;
@@ -1984,12 +2236,17 @@
     if (w0) {
       // keep the setup notes / targets typed mid-session on the routine
       const byId = new Map(sess.exercises.map((e) => [e.id, e]));
+      const origT = sess._origTargets || null;
       let ch = false;
       w0.exercises = (w0.exercises || []).map((e) => {
         const se = byId.get(e.id);
-        if (!se || ((se.setup || "") === (e.setup || "") && String(se.reps || e.reps) === String(e.reps))) return e;
+        if (!se) return e;
+        const o = origT && origT[e.id];
+        const nextSetup = !o || (se.setup || "") !== o.setup ? se.setup || "" : e.setup || "";
+        const nextReps = !o || String(se.reps || e.reps) !== o.reps ? String(se.reps || e.reps) : String(e.reps);
+        if (nextSetup === (e.setup || "") && nextReps === String(e.reps)) return e;
         ch = true;
-        return { ...e, setup: se.setup || "", reps: String(se.reps || e.reps) };
+        return { ...e, setup: nextSetup, reps: nextReps };
       });
       if (ch) Store.saveWorkout(w0, S.workouts).catch((err) => console.warn("[mine] routine setup save failed", err));
     }
@@ -2048,6 +2305,8 @@
     }
     const draft = sess.draft;
     delete sess.draft;
+    const origTargets = sess._origTargets || null;
+    delete sess._origTargets;
     if (draft && Array.isArray(draft.exercises)) draft.exercises = ssNormalize(draft.exercises.map((e) => withSessStructure(e, sess)));
     let w = sess.workoutId ? S.workouts.find((x) => x.id === sess.workoutId) : null;
     const structEdits = w ? sessStructureEdits(sess, w) : false;
@@ -2064,8 +2323,16 @@
       const byId = new Map(sess.exercises.map((e) => [e.id, e]));
       w.exercises = (w.exercises || []).map((e) => {
         const se = byId.get(e.id);
+        if (!se) return e;
+        const o = origTargets && origTargets[e.id];
+        const nSets = se.swappedFrom ? e.sets : Math.max(1, se.logs.filter((l) => !l.extra).length);
         // p22: '+ Add set' sets are this workout only (the − / + stepper still sets the routine's target)
-        return se ? { ...e, setup: se.setup || "", reps: String(se.reps || e.reps), sets: se.swappedFrom ? e.sets : Math.max(1, se.logs.filter((l) => !l.extra).length) } : e;
+        return {
+          ...e,
+          setup: !o || (se.setup || "") !== o.setup ? se.setup || "" : e.setup || "",
+          reps: !o || String(se.reps || e.reps) !== o.reps ? String(se.reps || e.reps) : String(e.reps),
+          sets: !o || nSets !== o.sets ? nSets : e.sets,
+        };
       });
       // p22: supersets linked/unlinked or equipment changed during Hit it → include in "Save those changes?"
       if (structEdits) {
@@ -2084,11 +2351,21 @@
     render();
     window.scrollTo(0, 0);
     let where = "device";
+    let saveErr = null;
     try {
       where = await Store.saveSession(sess, S.sessions);
-      if (w) await Store.saveWorkout(w, S.workouts);
     } catch (err) {
-      console.warn("[mine] session save failed", err);
+      saveErr = err;
+    }
+    if (w) {
+      try {
+        await Store.saveWorkout(w, S.workouts);
+      } catch (err) {
+        if (!saveErr) saveErr = err;
+      }
+    }
+    if (saveErr) {
+      console.warn("[mine] session save failed", saveErr);
       toast("Couldn’t save the session to your account — kept on this device.", "err");
       return;
     }
@@ -2225,7 +2502,7 @@
     render();
     toast(o.kind === "edits" || act === "offer-replace" ? `${w.name} updated` : `Saved “${w.name}” to Mine`, "ok");
     try {
-      await Store.saveWorkout(w, S.workouts);
+      await Store.saveWorkout(w, S.workouts, { replace: act === "offer-replace" });
     } catch (err) {
       console.warn("[mine] offer save failed", err);
       toast("Couldn’t save to your account — kept on this device.", "err");
@@ -2279,7 +2556,7 @@
       });
       for (const w of changed) {
         try {
-          await Store.saveWorkout(w, S.workouts);
+          await Store.saveWorkout(w, S.workouts, { preferServerOnConflict: true });
         } catch (err) {
           console.warn("[mine] migrate save failed", err);
         }
@@ -2861,6 +3138,7 @@
     S.gymLoaded = true;
     render();
     S.workouts = Store.readLocal("workouts", []) || [];
+    Store.seedBases(S.workouts);
     const draft = Store.readLocal("draft", null);
     // p16: never reopen the editor on load — Mine home first; unsaved changes are offered via a banner.
     if (draft && Array.isArray(draft.exercises) && draftDirty(draft)) S.draft = draft;
@@ -3500,25 +3778,42 @@
         .filter((n) => n.workoutId === wid || (nm && !ids.has(n.workoutId) && norm(n.workoutName) === nm))
         .sort((a, b) => (a.createdAt < b.createdAt ? 1 : -1));
     };
-    // Re-fetch notes whenever the app comes back to the foreground (PWA resume) — not only at sign-in.
+    // Re-fetch workouts then notes whenever the app comes back to the foreground (PWA resume) or reconnects.
     let lastFetch = 0;
+    let refreshInFlight = null;
     async function refreshNotes(force) {
       if (!force && Date.now() - lastFetch < 15000) return;
+      if (refreshInFlight) return refreshInFlight;
       lastFetch = Date.now();
-      try {
-        const list = await Store.loadCoachNotes();
-        if (JSON.stringify(list.map((n) => [n.id, n.readAt])) !== JSON.stringify(S.coachNotes.map((n) => [n.id, n.readAt])) || list.length !== S.coachNotes.length) {
-          S.coachNotes = list;
-          syncCoachTargets();
-          render();
+      refreshInFlight = (async () => {
+        try {
+          const prevW = stableJson(S.workouts);
+          S.workouts = await Store.loadWorkouts(S.workouts);
+          const workoutsChanged = stableJson(S.workouts) !== prevW;
+          const list = await Store.loadCoachNotes();
+          const notesChanged =
+            JSON.stringify(list.map((n) => [n.id, n.readAt])) !== JSON.stringify(S.coachNotes.map((n) => [n.id, n.readAt])) ||
+            list.length !== S.coachNotes.length;
+          if (notesChanged) S.coachNotes = list;
+          const targetsChanged = syncCoachTargets();
+          // Never reset or re-render an active workout session or open editor under the user.
+          if ((workoutsChanged || notesChanged || targetsChanged) && S.view !== "session" && S.view !== "edit") {
+            render();
+          }
+        } catch (err) {
+          console.warn("[coach] refresh failed", err);
+          lastFetch = 0;
+        } finally {
+          refreshInFlight = null;
         }
-      } catch (err) {
-        console.warn("[coach] refresh failed", err);
-        lastFetch = 0;
-      }
+      })();
+      return refreshInFlight;
     }
     document.addEventListener("visibilitychange", () => {
       if (document.visibilityState === "visible" && user) refreshNotes();
+    });
+    window.addEventListener("online", () => {
+      if (user) refreshNotes(true);
     });
     Object.assign(Store, {
       async loadCoachNotes() {
@@ -3739,10 +4034,10 @@
       for (const w of S.workouts || []) {
         if (applyCoachTargets(w)) {
           any = true;
-          Store.saveWorkout(w, S.workouts).catch((err) => console.warn("[coach] targets save failed", err));
+          Store.saveWorkout(w, S.workouts, { preferServerOnConflict: true }).catch((err) => console.warn("[coach] targets save failed", err));
         }
       }
-      if (applyCoachToActive()) {
+      if (S.view !== "session" && applyCoachToActive()) {
         any = true;
         persistActive();
       }

@@ -584,3 +584,12 @@ Passkeys are per-domain: register Face ID separately on prod.
 ## 2026-11-05 ~3:56 PM ET — promote p27+p28+p29 to prod (build prod-steal-20261105a-p29, PROD hosting only; beta stays on 20261105-steal-p29-minebuildhit, same code)
 - Since prod-steal-20261029a-p26: p27 Hyrox/cardio block builder; p28 typeable block times + Mine body-part active sections; p29 Hit it·active vs Build a new routine, editor Save/Hit it up top, Hit it activates.
 - Hosting only via REST (deploy-stable-rest / SITE=eddy-s-hell) — release 9e15948527aee786. No functions/rules changes. No user data / Legs changes. No git push.
+
+## 2026-12-24 ~7:25 PM AST — p30 routine sync / 3-way merge fix (build 20261224-steal-p30-syncmerge, beta + prod)
+- Fix: prevent a phone/tab holding a stale routine from overwriting newer server targets (Dec 21/22 bug).
+  - Track last-synced server snapshot per workout (workoutBases) + 3-way field/exercise merge in Store.saveWorkout and Store.loadWorkouts.
+  - Non-pending local copies never re-send over server; pendingCloud edits merge cleanly on reconnect; offline deletes queue in pendingDeletes; remote deletes are not resurrected.
+  - Foreground visibilitychange and online events reload workouts before syncCoachTargets(), skip re-rendering/mutating active sessions or open editors, and pick up server patches without restart.
+  - Automated regression suite added in tests/workout-sync.test.mjs (16/16 pass on local, beta, and prod).
+- Beta release: 85d89519d1dcb6a2 (eddy-s-hell-beta). Prod release: b2f759d6d08bc646 (eddy-s-hell). Rollback version: 9e15948527aee786.
+- Hosting only — no functions/rules/data changes.
