@@ -1700,7 +1700,8 @@
       src.start(0);
     } catch (_) {}
   }
-  /** Short, quiet sine pip: ~12 ms attack, ~130 ms exponential decay (no clicks), peak gain 0.09. */
+  /** p31b: three short sine pips (~120 ms each, ~12 ms attack, exponential decay, no clicks), peak gain 0.18.
+   *  All three are scheduled up front in one call (t0, t0 + 0.19 s, t0 + 0.38 s) so they stay tight. */
   function playRestPip() {
     try {
       setAmbientSession();
@@ -1709,17 +1710,20 @@
       const go = () => {
         try {
           const t0 = ctx.currentTime;
-          const osc = ctx.createOscillator();
-          const g = ctx.createGain();
-          osc.type = "sine";
-          osc.frequency.setValueAtTime(784, t0);
-          g.gain.setValueAtTime(0.0001, t0);
-          g.gain.exponentialRampToValueAtTime(0.09, t0 + 0.012);
-          g.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.14);
-          osc.connect(g);
-          g.connect(ctx.destination);
-          osc.start(t0);
-          osc.stop(t0 + 0.16);
+          for (let i = 0; i < 3; i++) {
+            const ts = t0 + i * 0.19;
+            const osc = ctx.createOscillator();
+            const g = ctx.createGain();
+            osc.type = "sine";
+            osc.frequency.setValueAtTime(784, ts);
+            g.gain.setValueAtTime(0.0001, ts);
+            g.gain.exponentialRampToValueAtTime(0.18, ts + 0.012);
+            g.gain.exponentialRampToValueAtTime(0.0001, ts + 0.13);
+            osc.connect(g);
+            g.connect(ctx.destination);
+            osc.start(ts);
+            osc.stop(ts + 0.15);
+          }
         } catch (_) {}
       };
       if (ctx.state === "suspended") ctx.resume().then(go).catch(() => {});

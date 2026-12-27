@@ -604,3 +604,10 @@ Passkeys are per-domain: register Face ID separately on prod.
 - Tests: tests/rest-beep20.test.mjs 8/8 (local + deployed beta, fake Firestore only) + tests/workout-sync.test.mjs 16/16 (local + deployed beta).
 - Beta release: c3901022dd7c07f1 (eddy-s-hell-beta). Previous beta release 85d89519d1dcb6a2.
 - Prod untouched (still 20261224-steal-p30-syncmerge).
+
+## 2026-12-27 ~9:45 AM AST — p31b 20-second rest warning: 3 louder pips (build 20261227-steal-p31-restbeep20, beta then prod)
+- Santi tested p31 in beta: "Volume a little bit up and instead of 1 beep let's make it 3 other than that it good", then "Do this and push it to prod after releasing to beta".
+- playRestPip(): 3 sine pips scheduled in one call at t0, t0+0.19 s, t0+0.38 s; each ~12 ms attack, exponential decay to ~0.13 s; peak gain 0.09 → 0.18. Trigger logic unchanged.
+- Tests: tests/rest-beep20.test.mjs now expects 3 pips per warning (6 when re-armed with +15s), checks peak ~0.18 and 0.19 s spacing.
+- Beta release: a9020c74d7f9b803 (eddy-s-hell-beta), beep 8/8 + sync 16/16 on deployed beta.
+- Prod release: 443d218dc73fc0ca (eddy-s-hell), beep 8/8 + sync 16/16 on deployed prod. Prod rollback version: b2f759d6d08bc646. Hosting only — no functions/rules/data/weekly-pick changes.

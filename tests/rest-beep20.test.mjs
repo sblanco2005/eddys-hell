@@ -96,7 +96,7 @@ async function openApp(browser, base, seed = {}) {
         AC.prototype.createOscillator = function () {
           const o = co.call(this);
           const st = o.start.bind(o);
-          o.start = function (...a) { window.__osc.push({ freq: o.frequency.value, type: o.type, gains: (window.__lastGains || []).slice() }); return st(...a); };
+          o.start = function (...a) { window.__osc.push({ freq: o.frequency.value, type: o.type, at: a[0], gains: (window.__lastGains || []).slice() }); return st(...a); };
           return o;
         };
         const cg = AC.prototype.createGain;
@@ -172,15 +172,26 @@ async function main() {
     await page.clock.runFor(68000); // ~22s left
     assert.equal(await pips(page), 0, "no pip before 20s left, rest=" + (await restText(page)));
     await page.clock.runFor(3000); // ~19s left
-    assert.equal(await pips(page), 1, "pip once at 20s left, rest=" + (await restText(page)));
+    assert.equal(await pips(page), 3, "3 pips once at 20s left, rest=" + (await restText(page)));
     const info = await page.evaluate(() => window.__osc[0]);
     assert.equal(info.type, "sine");
     const peak = Math.max(...info.gains.map((g) => g[1]));
-    assert.ok(peak > 0.05 && peak <= 0.12, "soft peak gain, got " + peak);
+    assert.ok(peak > 0.14 && peak <= 0.2, "louder but soft peak gain ~0.18, got " + peak);
+    const all = await page.evaluate(() => window.__osc);
+    assert.equal(all.length, 3);
+    for (const o of all) {
+      assert.equal(o.type, "sine");
+      const pk = Math.max(...o.gains.map((g) => g[1]));
+      assert.ok(pk > 0.14 && pk <= 0.2, "each pip peak ~0.18, got " + pk);
+    }
+    if (all.every((o) => typeof o.at === "number")) {
+      const d1 = all[1].at - all[0].at, d2 = all[2].at - all[1].at;
+      assert.ok(Math.abs(d1 - 0.19) < 0.005 && Math.abs(d2 - 0.19) < 0.005, "pips spaced 0.19s: " + d1 + ", " + d2);
+    } else throw new Error("scheduled start times not recorded");
     await page.clock.runFor(15000);
-    assert.equal(await pips(page), 1, "no double fire");
+    assert.equal(await pips(page), 3, "no double fire");
     await page.clock.runFor(10000); // past 0
-    assert.equal(await pips(page), 1, "no pip at finish");
+    assert.equal(await pips(page), 3, "no pip at finish");
     assert.equal(await page.evaluate(() => window.__audioEls), 0, "no <audio> element playback");
     assert.equal(errors.length, 0, errors.join("; "));
     await ctx.close();
@@ -221,18 +232,18 @@ async function main() {
     await startHit(page, "w-legs-1");
     await page.locator(".set-row [data-act=log]").first().click();
     await page.clock.runFor(72000); // ~18s left
-    assert.equal(await pips(page), 1, "first crossing fired, rest=" + (await restText(page)));
+    assert.equal(await pips(page), 3, "first crossing fired 3 pips, rest=" + (await restText(page)));
     await page.click("[data-act=rest-add]"); // ~33s left
     await page.clock.runFor(300);
     await page.click("[data-act=rest-add]"); // ~48s left
     await page.clock.runFor(500);
-    assert.equal(await pips(page), 1, "adding time does not beep by itself, rest=" + (await restText(page)));
+    assert.equal(await pips(page), 3, "adding time does not beep by itself, rest=" + (await restText(page)));
     await page.clock.runFor(20000);
-    assert.equal(await pips(page), 1, "still above 20, rest=" + (await restText(page)));
+    assert.equal(await pips(page), 3, "still above 20, rest=" + (await restText(page)));
     await page.clock.runFor(9000);
-    assert.equal(await pips(page), 2, "re-armed pip at second crossing, rest=" + (await restText(page)));
+    assert.equal(await pips(page), 6, "re-armed 3 pips at second crossing, rest=" + (await restText(page)));
     await page.clock.runFor(30000);
-    assert.equal(await pips(page), 2, "no extra pips");
+    assert.equal(await pips(page), 6, "no extra pips");
     assert.equal(errors.length, 0, errors.join("; "));
     await ctx.close();
   });
@@ -270,9 +281,9 @@ async function main() {
     await page.clock.runFor(38000);
     assert.equal(await pips(page), 0, "no pip before 20s, rest=" + (await restText(page)));
     await page.clock.runFor(3000);
-    assert.equal(await pips(page), 1, "pip at 20s, rest=" + (await restText(page)));
+    assert.equal(await pips(page), 3, "3 pips at 20s, rest=" + (await restText(page)));
     await page.clock.runFor(25000);
-    assert.equal(await pips(page), 1, "once only");
+    assert.equal(await pips(page), 3, "once only");
     assert.equal(errors.length, 0, errors.join("; "));
     await ctx.close();
   });
@@ -285,7 +296,7 @@ async function main() {
     // simulate throttled timers: jump clock without running intermediate ticks, then one tick
     await page.clock.pauseAt((await page.evaluate(() => Date.now())) + 75000);
     await page.clock.runFor(600);
-    assert.equal(await pips(page), 1, "late wake at ~15s left pips once, rest=" + (await restText(page)));
+    assert.equal(await pips(page), 3, "late wake at ~15s left plays 3 pips once, rest=" + (await restText(page)));
     await ctx.close();
 
     const b = await openApp(browser, base, seedLegs);
@@ -313,9 +324,9 @@ async function main() {
     await page.clock.runFor(68000);
     assert.equal(await pips(page), 0, "no pip before 20s, rest=" + (await restText(page)));
     await page.clock.runFor(3000);
-    assert.equal(await pips(page), 1, "pip at 20s, rest=" + (await restText(page)));
+    assert.equal(await pips(page), 3, "3 pips at 20s, rest=" + (await restText(page)));
     await page.clock.runFor(25000);
-    assert.equal(await pips(page), 1, "once only");
+    assert.equal(await pips(page), 3, "once only");
     assert.equal(errors.length, 0, errors.join("; "));
     await ctx.close();
   });
