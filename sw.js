@@ -1,7 +1,7 @@
 /* Eddy's Hell — Web Push service worker. Cache-bust via Hosting headers. */
 /* eslint-disable no-undef */
 // SW version — bump to force an update on installed Home Screen apps.
-const EH_SW_VERSION = "20261227-steal-p31-restbeep20";
+const EH_SW_VERSION = "20261227-steal-p32-loudbeep-push-beta";
 self.addEventListener("install", (event) => {
   self.skipWaiting();
 });
@@ -61,10 +61,13 @@ self.addEventListener("notificationclick", (event) => {
       // Prefer an already-open window on the same origin: focus it and
       // navigate to the target (same-origin only; cross-origin navigate throws).
       const sameOrigin = new URL(target).origin === self.location.origin;
+      const restAlert = !!(event.notification && event.notification.tag === "rest-alert");
       for (const client of all) {
         if (!("focus" in client)) continue;
         try {
           const focused = await client.focus();
+          // p32: rest alert tap → just bring the open app (and its active workout) forward, no reload.
+          if (restAlert) return;
           if (sameOrigin && client.url !== target && (focused || client).navigate) {
             await (focused || client).navigate(target);
           }

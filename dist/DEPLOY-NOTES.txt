@@ -611,3 +611,13 @@ Passkeys are per-domain: register Face ID separately on prod.
 - Tests: tests/rest-beep20.test.mjs now expects 3 pips per warning (6 when re-armed with +15s), checks peak ~0.18 and 0.19 s spacing.
 - Beta release: a9020c74d7f9b803 (eddy-s-hell-beta), beep 8/8 + sync 16/16 on deployed beta.
 - Prod release: 443d218dc73fc0ca (eddy-s-hell), beep 8/8 + sync 16/16 on deployed prod. Prod rollback version: b2f759d6d08bc646. Hosting only — no functions/rules/data/weekly-pick changes.
+
+## 2026-12-27 ~6:50 PM AST — p32 louder 3-pip 20s warning + lock-screen rest push (build 20261227-steal-p32-loudbeep-push-beta, BETA ONLY)
+- Santi (5:29 PM AST): "It need to be way louder and it needs to Work even with phone locked". Approved 6:23 PM AST: "Build both in beta (louder beeps + lock-screen push)".
+- Unlocked: 3 triangle pips at 1245 Hz, peak gain 0.18 → 0.9, same timing/envelopes, audioSession ambient.
+- Locked: scheduleRestAlert / cancelRestAlert (signed-in callables) + deliverRestAlert (Cloud Tasks OIDC only) in default functions codebase; Cloud Tasks queue rest-alerts (us-central1); state users/{uid}/meta/restAlert_{hostKey} with client seq.
+  - Rest > 20s schedules push at until-20s; +15s reschedules; skip/move on/finish/discard cancel.
+  - If app still visible at ~24s left, app cancels the push so only the in-app pips play; locked/background → push shows on lock screen / Apple Watch.
+  - sw.js: tapping the rest alert focuses the open app without reloading the workout.
+- Beta hosting release: b9029abc505d257e. Tests: rest-beep20 13/13 and workout-sync 16/16, local + deployed beta. Cloud Tasks dispatch to deliverRestAlert verified with a nonexistent test uid (no push sent).
+- Hosting deployed to beta only. Prod hosting untouched (20261227-steal-p31-restbeep20). No rules/data/weekly-pick/tracker changes.

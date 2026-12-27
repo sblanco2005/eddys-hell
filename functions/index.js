@@ -732,3 +732,215 @@ exports.passkeyDelete = onCall(PASSKEY_OPTS, async (request) => {
   await ref.delete();
   return { ok: true };
 });
+
+// ——— p32: locked-phone 20-second rest alert (Cloud Tasks → Web Push) ———
+// scheduleRestAlert / cancelRestAlert: signed-in callables from the app.
+// deliverRestAlert: HTTP target of the Cloud Task; only accepts Google OIDC tokens
+// minted for the runtime service account (Cloud Tasks attaches one).
+// State per user+host: users/{uid}/meta/restAlert_{hostKey}; client seq prevents
+// out-of-order fire-and-forget calls from resurrecting a cancelled alert.
+const { onRequest } = require("firebase-functions/v2/https");
+const { CloudTasksClient } = require("@google-cloud/tasks");
+const { OAuth2Client } = require("google-auth-library");
+
+const REST_PROJECT = "eddy-s-hell";
+const REST_LOCATION = "us-central1";
+const REST_QUEUE = "rest-alerts";
+const REST_RUNTIME_SA = "455771885406-compute@developer.gserviceaccount.com";
+const REST_DELIVER_URL = "https://us-central1-eddy-s-hell.cloudfunctions.net/deliverRestAlert";
+const REST_HOSTS = new Set(["eddy-s-hell-beta.web.app", "eddy-s-hell.web.app"]);
+const REST_LEAD_MS = 20000;
+const tasksClient = new CloudTasksClient();
+const oidcClient = new OAuth2Client();
+
+function restHostKey(host) {
+  return String(host).replace(/[^a-z0-9]+/g, "_");
+}
+function restAlertRef(db, uid, host) {
+  return db.collection("users").doc(uid).collection("meta").doc("restAlert_" + restHostKey(host));
+}
+async function requireCaller(request) {
+  let auth = request.auth;
+  if (!auth || !auth.uid) {
+    const hdr = String((request.rawRequest && request.rawRequest.headers && request.rawRequest.headers.authorization) || "");
+    const m = hdr.match(/^Bearer\s+(.+)$/i);
+    if (m) {
+      try {
+        const token = await getAuth().verifyIdToken(m[1]);
+        auth = { uid: token.uid, token };
+      } catch (err) {
+        logger.warn("rest alert bearer verify failed", { message: err && err.message });
+      }
+    }
+  }
+  if (!auth || !auth.uid) throw new HttpsError("unauthenticated", "Sign in first.");
+  return auth;
+}
+function restRequestHost(request) {
+  const h = String((request.data && request.data.host) || "").trim().toLowerCase();
+  return REST_HOSTS.has(h) ? h : null;
+}
+async function deleteTaskQuiet(taskName) {
+  if (!taskName) return;
+  try {
+    await tasksClient.deleteTask({ name: taskName });
+  } catch (err) {
+    const code = err && err.code;
+    if (code !== 5 && code !== "5") logger.warn("rest alert deleteTask", { code, message: err && err.message });
+  }
+}
+const REST_CALL_OPTS = { region: "us-central1", memory: "256MiB", maxInstances: 5, cors: true };
+
+exports.scheduleRestAlert = onCall(REST_CALL_OPTS, async (request) => {
+  const auth = await requireCaller(request);
+  const d = request.data || {};
+  const host = restRequestHost(request);
+  if (!host) throw new HttpsError("invalid-argument", "Unknown site host.");
+  const untilMs = Number(d.untilMs);
+  const restId = String(d.restId || "").slice(0, 80);
+  const seq = Number(d.seq);
+  if (!Number.isFinite(untilMs) || !restId || !Number.isFinite(seq)) throw new HttpsError("invalid-argument", "untilMs, restId and seq are required.");
+  const fireAt = untilMs - REST_LEAD_MS;
+  const now = Date.now();
+  if (fireAt - now < 2000) return { ok: true, scheduled: false, reason: "too-soon" };
+  if (fireAt - now > 60 * 60 * 1000) throw new HttpsError("invalid-argument", "Rest too far in the future.");
+
+  const db = getFirestore();
+  const ref = restAlertRef(db, auth.uid, host);
+  const prev = await ref.get();
+  const prevData = prev.exists ? prev.data() || {} : {};
+  if (Number(prevData.seq) > seq) return { ok: true, scheduled: false, reason: "stale" };
+  await deleteTaskQuiet(prevData.taskName);
+
+  const parent = tasksClient.queuePath(REST_PROJECT, REST_LOCATION, REST_QUEUE);
+  const taskName = parent + "/tasks/rest-" + restHostKey(auth.uid).slice(0, 40) + "-" + seq + "-" + Math.random().toString(36).slice(2, 8);
+  const payload = { uid: auth.uid, host, restId, seq };
+  await tasksClient.createTask({
+    parent,
+    task: {
+      name: taskName,
+      scheduleTime: { seconds: Math.floor(fireAt / 1000), nanos: (fireAt % 1000) * 1e6 },
+      httpRequest: {
+        httpMethod: "POST",
+        url: REST_DELIVER_URL,
+        headers: { "Content-Type": "application/json" },
+        body: Buffer.from(JSON.stringify(payload)).toString("base64"),
+        oidcToken: { serviceAccountEmail: REST_RUNTIME_SA, audience: REST_DELIVER_URL },
+      },
+    },
+  });
+
+  // Re-check inside a transaction: a newer cancel/schedule may have landed meanwhile.
+  const keep = await db.runTransaction(async (tx) => {
+    const cur = await tx.get(ref);
+    const cd = cur.exists ? cur.data() || {} : {};
+    if (Number(cd.seq) > seq) return false;
+    tx.set(ref, { taskName, restId, fireAt, untilMs, cancelled: false, host, seq, updatedAt: new Date().toISOString() });
+    return true;
+  });
+  if (!keep) {
+    await deleteTaskQuiet(taskName);
+    return { ok: true, scheduled: false, reason: "superseded" };
+  }
+  return { ok: true, scheduled: true, fireAt };
+});
+
+exports.cancelRestAlert = onCall(REST_CALL_OPTS, async (request) => {
+  const auth = await requireCaller(request);
+  const d = request.data || {};
+  const host = restRequestHost(request);
+  if (!host) throw new HttpsError("invalid-argument", "Unknown site host.");
+  const restId = d.restId ? String(d.restId).slice(0, 80) : "";
+  const seq = Number(d.seq);
+  if (!Number.isFinite(seq)) throw new HttpsError("invalid-argument", "seq is required.");
+  const db = getFirestore();
+  const ref = restAlertRef(db, auth.uid, host);
+  const taskName = await db.runTransaction(async (tx) => {
+    const cur = await tx.get(ref);
+    const cd = cur.exists ? cur.data() || {} : {};
+    if (Number(cd.seq) > seq) return null;
+    if (restId && cd.restId && cd.restId !== restId && !cd.cancelled) {
+      // Cancelling an older rest must not kill a newer rest's alert.
+      return null;
+    }
+    tx.set(ref, { cancelled: true, seq, restId: restId || cd.restId || null, host, taskName: null, updatedAt: new Date().toISOString() }, { merge: true });
+    return cd.cancelled ? null : cd.taskName || null;
+  });
+  await deleteTaskQuiet(taskName);
+  return { ok: true, cancelled: true };
+});
+
+exports.deliverRestAlert = onRequest(
+  { region: "us-central1", secrets: [VAPID_PUBLIC, VAPID_PRIVATE, VAPID_SUBJECT], memory: "256MiB", maxInstances: 5, invoker: "public" },
+  async (req, res) => {
+    if (req.method !== "POST") return res.status(405).send("POST only");
+    const hdr = String(req.headers.authorization || "");
+    const m = hdr.match(/^Bearer\s+(.+)$/i);
+    if (!m) return res.status(401).send("missing token");
+    try {
+      const ticket = await oidcClient.verifyIdToken({ idToken: m[1], audience: REST_DELIVER_URL });
+      const p = ticket.getPayload() || {};
+      if (p.email !== REST_RUNTIME_SA || p.email_verified === false) return res.status(403).send("forbidden");
+    } catch (err) {
+      logger.warn("deliverRestAlert bad OIDC", { message: err && err.message });
+      return res.status(401).send("invalid token");
+    }
+    let body = req.body;
+    if (typeof body === "string" || Buffer.isBuffer(body)) {
+      try { body = JSON.parse(String(body)); } catch (_) { body = {}; }
+    }
+    body = body || {};
+    const uid = String(body.uid || "");
+    const host = String(body.host || "");
+    const restId = String(body.restId || "");
+    if (!uid || !REST_HOSTS.has(host) || !restId) return res.status(200).send("ignored");
+
+    const db = getFirestore();
+    const ref = restAlertRef(db, uid, host);
+    const snap = await ref.get();
+    const st = snap.exists ? snap.data() || {} : {};
+    if (!snap.exists || st.cancelled || st.restId !== restId) {
+      logger.info("rest alert skipped", { host, cancelled: !!st.cancelled, match: st.restId === restId });
+      return res.status(200).send("skipped");
+    }
+    // Too late (e.g. long queue delay) → don't buzz after the rest is over.
+    if (Number(st.untilMs) && Date.now() > Number(st.untilMs) - 3000) return res.status(200).send("late");
+
+    const pub = (VAPID_PUBLIC.value() || "").trim();
+    const priv = (VAPID_PRIVATE.value() || "").trim();
+    const subject = (VAPID_SUBJECT.value() || "").trim() || "mailto:sblanco2005@gmail.com";
+    if (!pub || !priv) {
+      logger.error("VAPID secrets missing — skip rest alert");
+      return res.status(200).send("no-vapid");
+    }
+    webpush.setVapidDetails(subject, pub, priv);
+    const subsSnap = await db.collection("pushSubscriptions").where("uid", "==", uid).get();
+    const payload = JSON.stringify({
+      title: "20 seconds left",
+      body: "Get ready for your next set",
+      tag: "rest-alert",
+      url: "https://" + host + "/",
+      restAlert: true,
+    });
+    let sent = 0, failed = 0;
+    for (const doc of subsSnap.docs) {
+      const sub = doc.data() || {};
+      if (sub.enabled === false || String(sub.host || "") !== host) continue;
+      if (!sub.endpoint || !sub.keys || !sub.keys.p256dh || !sub.keys.auth) continue;
+      try {
+        await webpush.sendNotification({ endpoint: sub.endpoint, keys: { p256dh: sub.keys.p256dh, auth: sub.keys.auth } }, payload, { TTL: 30, urgency: "high" });
+        sent++;
+      } catch (err) {
+        failed++;
+        const status = err && (err.statusCode || err.status);
+        logger.warn("rest alert push fail", { status, message: err && err.message });
+        if (status === 404 || status === 410) {
+          try { await doc.ref.set({ enabled: false, disabledAt: new Date().toISOString(), disableReason: String(status) }, { merge: true }); } catch (_) {}
+        }
+      }
+    }
+    await ref.set({ deliveredAt: new Date().toISOString(), sent, failed }, { merge: true });
+    logger.info("rest alert delivered", { host, sent, failed });
+    return res.status(200).send("ok");
+  }
+);

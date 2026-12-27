@@ -96,7 +96,9 @@ async function openApp(browser, base, seed = {}) {
         AC.prototype.createOscillator = function () {
           const o = co.call(this);
           const st = o.start.bind(o);
-          o.start = function (...a) { window.__osc.push({ freq: o.frequency.value, type: o.type, at: a[0], gains: (window.__lastGains || []).slice() }); return st(...a); };
+          const sf = o.frequency.setValueAtTime.bind(o.frequency);
+          o.frequency.setValueAtTime = function (v, ...r) { o.__f = v; return sf(v, ...r); };
+          o.start = function (...a) { window.__osc.push({ freq: o.__f != null ? o.__f : o.frequency.value, type: o.type, at: a[0], gains: (window.__lastGains || []).slice() }); return st(...a); };
           return o;
         };
         const cg = AC.prototype.createGain;
@@ -122,6 +124,20 @@ async function openApp(browser, base, seed = {}) {
       for (const [k, v] of Object.entries(seed)) m.set(k, v);
     }
   } , seed);
+  await ctx.addInitScript(() => {
+    window.__EH_REST_ALERT_HOST = "eddy-s-hell-beta.web.app";
+    window.__EH_REST_ALERT_TOKEN = "test-token";
+  });
+  const calls = [];
+  await ctx.route(/cloudfunctions\.net/, async (route) => {
+    const req = route.request();
+    const name = req.url().split("/").pop();
+    let data = {};
+    try { data = JSON.parse(req.postData() || "{}").data || {}; } catch (_) {}
+    calls.push({ name, data, method: req.method() });
+    if (globalThis.__REST_FAIL) return route.abort("failed");
+    return route.fulfill({ status: 200, contentType: "application/json", headers: { "access-control-allow-origin": "*" }, body: JSON.stringify({ result: { ok: true } }) });
+  });
   const page = await ctx.newPage();
   await page.clock.install();
   const errors = [];
@@ -132,7 +148,7 @@ async function openApp(browser, base, seed = {}) {
   await page.clock.runFor(2500);
   await page.click('.bnav-btn[data-tab="mine"]');
   await page.clock.runFor(600);
-  return { ctx, page, errors };
+  return { ctx, page, errors, calls };
 }
 
 const pips = (page) => page.evaluate(() => window.__osc.length);
@@ -152,6 +168,14 @@ async function gotoMove(page, name) {
   }
 }
 
+async function gotoMoveSafe(page) {
+  await page.locator('[data-act="sess-next"]').first().click();
+  await page.clock.runFor(300);
+  if (await page.locator('[data-act="leave-go"]').count()) {
+    await page.locator('[data-act="leave-go"]').first().click();
+    await page.clock.runFor(300);
+  }
+}
 async function main() {
   const { srv, base } = await startServer();
   const browser = await chromium.launch({ executablePath: "/usr/bin/google-chrome", args: ["--no-sandbox"] });
@@ -174,15 +198,16 @@ async function main() {
     await page.clock.runFor(3000); // ~19s left
     assert.equal(await pips(page), 3, "3 pips once at 20s left, rest=" + (await restText(page)));
     const info = await page.evaluate(() => window.__osc[0]);
-    assert.equal(info.type, "sine");
+    assert.equal(info.type, "triangle");
     const peak = Math.max(...info.gains.map((g) => g[1]));
-    assert.ok(peak > 0.14 && peak <= 0.2, "louder but soft peak gain ~0.18, got " + peak);
+    assert.ok(peak > 0.8 && peak <= 0.95, "loud peak gain ~0.9, got " + peak);
     const all = await page.evaluate(() => window.__osc);
     assert.equal(all.length, 3);
     for (const o of all) {
-      assert.equal(o.type, "sine");
+      assert.equal(o.type, "triangle");
+      assert.ok(o.freq >= 1175 && o.freq <= 1318, "pip freq 1175-1318 Hz, got " + o.freq);
       const pk = Math.max(...o.gains.map((g) => g[1]));
-      assert.ok(pk > 0.14 && pk <= 0.2, "each pip peak ~0.18, got " + pk);
+      assert.ok(pk > 0.8 && pk <= 0.95, "each pip peak ~0.9, got " + pk);
     }
     if (all.every((o) => typeof o.at === "number")) {
       const d1 = all[1].at - all[0].at, d2 = all[2].at - all[1].at;
@@ -329,6 +354,147 @@ async function main() {
     assert.equal(await pips(page), 3, "once only");
     assert.equal(errors.length, 0, errors.join("; "));
     await ctx.close();
+  });
+
+  const named = (calls, n) => calls.filter((c) => c.name === n && c.method === "POST");
+
+  await test("9. Rest > 20s schedules lock-screen push for until-20s; visible app pre-cancels at ~24s left", async () => {
+    const { ctx, page, errors, calls } = await openApp(browser, base, seedLegs);
+    await startHit(page, "w-legs-1");
+    await page.locator(".set-row [data-act=log]").first().click();
+    await new Promise((r) => setTimeout(r, 250));
+    await page.clock.runFor(500);
+    await new Promise((r) => setTimeout(r, 250));
+    const sch = named(calls, "scheduleRestAlert");
+    assert.equal(sch.length, 1, "one schedule call, got " + JSON.stringify(calls));
+    assert.equal(sch[0].data.host, "eddy-s-hell-beta.web.app");
+    const lead = sch[0].data.untilMs - (await page.evaluate(() => Date.now()));
+    assert.ok(lead > 85000 && lead <= 90500, "until ~90s ahead, got " + lead);
+    await page.clock.runFor(64000); // ~25-26s left
+    await new Promise((r) => setTimeout(r, 250));
+    assert.equal(named(calls, "cancelRestAlert").length, 0, "no pre-cancel before 24s");
+    await page.clock.runFor(3000); // ~22-23s left
+    await new Promise((r) => setTimeout(r, 250));
+    assert.equal(named(calls, "cancelRestAlert").length, 1, "pre-cancel while visible at ~24s, rest=" + (await restText(page)));
+    assert.equal(named(calls, "cancelRestAlert")[0].data.restId, sch[0].data.restId);
+    await page.clock.runFor(4000);
+    await new Promise((r) => setTimeout(r, 250));
+    assert.equal(await pips(page), 3, "loud pips still play at 20s");
+    assert.equal(named(calls, "cancelRestAlert").length, 1, "pre-cancel only once");
+    assert.equal(errors.length, 0, errors.join("; "));
+    await ctx.close();
+  });
+
+  await test("10. Hidden (locked/background) app does NOT pre-cancel, so the push is delivered", async () => {
+    const { ctx, page, errors, calls } = await openApp(browser, base, seedLegs);
+    await startHit(page, "w-legs-1");
+    await page.locator(".set-row [data-act=log]").first().click();
+    await new Promise((r) => setTimeout(r, 250));
+    await page.clock.runFor(500);
+    await new Promise((r) => setTimeout(r, 250));
+    assert.equal(named(calls, "scheduleRestAlert").length, 1);
+    await page.evaluate(() => { Object.defineProperty(document, "visibilityState", { value: "hidden", configurable: true }); Object.defineProperty(document, "hidden", { value: true, configurable: true }); });
+    await page.clock.runFor(72000);
+    await new Promise((r) => setTimeout(r, 250));
+    assert.equal(named(calls, "cancelRestAlert").length, 0, "hidden app must leave the push scheduled");
+    assert.equal(errors.length, 0, errors.join("; "));
+    await ctx.close();
+  });
+
+  await test("11. +15s reschedules the push; skip cancels it", async () => {
+    const { ctx, page, errors, calls } = await openApp(browser, base, seedLegs);
+    await startHit(page, "w-legs-1");
+    await page.locator(".set-row [data-act=log]").first().click();
+    await new Promise((r) => setTimeout(r, 250));
+    await page.clock.runFor(500);
+    await new Promise((r) => setTimeout(r, 250));
+    await page.clock.runFor(30000);
+    await new Promise((r) => setTimeout(r, 250));
+    const before = named(calls, "scheduleRestAlert").length;
+    await page.click("[data-act=rest-add]");
+    await new Promise((r) => setTimeout(r, 250));
+    await page.clock.runFor(500);
+    await new Promise((r) => setTimeout(r, 250));
+    const sch = named(calls, "scheduleRestAlert");
+    assert.equal(sch.length, before + 1, "+15s reschedules");
+    assert.equal(sch[sch.length - 1].data.restId, sch[0].data.restId, "same rest id");
+    assert.ok(sch[sch.length - 1].data.seq > sch[0].data.seq, "seq increases");
+    assert.ok(sch[sch.length - 1].data.untilMs > sch[0].data.untilMs + 14000, "new until ~15s later");
+    await page.click("[data-act=rest-skip]");
+    await new Promise((r) => setTimeout(r, 250));
+    await page.clock.runFor(500);
+    await new Promise((r) => setTimeout(r, 250));
+    assert.equal(named(calls, "cancelRestAlert").length, 1, "skip cancels");
+    assert.equal(errors.length, 0, errors.join("; "));
+    await ctx.close();
+  });
+
+  await test("12. Moving to next exercise and finishing cancel the push", async () => {
+    const { ctx, page, errors, calls } = await openApp(browser, base, seedLegs);
+    await startHit(page, "w-legs-1");
+    await page.locator(".set-row [data-act=log]").first().click();
+    await page.clock.runFor(300);
+    await new Promise((r) => setTimeout(r, 250));
+    assert.equal(named(calls, "scheduleRestAlert").length, 1, "rest scheduled");
+    // log remaining sets (each restarts the 90s rest), then move on
+    await page.locator(".set-row [data-act=log]").nth(1).click();
+    await page.clock.runFor(200);
+    await page.locator(".set-row [data-act=log]").nth(2).click();
+    await page.clock.runFor(300);
+    await new Promise((r) => setTimeout(r, 250));
+    const c0 = named(calls, "cancelRestAlert").length;
+    await page.locator('[data-act="sess-next"]').first().click();
+    await page.clock.runFor(1500);
+    await new Promise((r) => setTimeout(r, 250));
+    assert.equal(named(calls, "cancelRestAlert").length, c0 + 1, "moving on cancels, calls=" + JSON.stringify(calls.map(c => c.name)));
+    await ctx.close();
+
+    const b = await openApp(browser, base, seedLegs);
+    await startHit(b.page, "w-legs-1");
+    await b.page.locator(".set-row [data-act=log]").first().click();
+    await b.page.clock.runFor(500);
+    await new Promise((r) => setTimeout(r, 250));
+    assert.equal(named(b.calls, "scheduleRestAlert").length, 1, "rest scheduled before finish");
+    await b.page.locator("[data-act=sess-finish]").first().click();
+    await b.page.clock.runFor(500);
+    await b.page.locator(".fin-modal [data-act=fin-only]").first().click();
+    await b.page.clock.runFor(2000);
+    await new Promise((r) => setTimeout(r, 400));
+    assert.equal(named(b.calls, "cancelRestAlert").length, 1, "finish cancels, calls=" + JSON.stringify(b.calls.map(c => c.name)));
+    assert.equal(errors.length, 0, errors.join("; "));
+    assert.equal(b.errors.length, 0, b.errors.join("; "));
+    await b.ctx.close();
+  });
+
+  await test("13. Rest of 20s does not schedule a push; offline push endpoints never break the timer", async () => {
+    const { ctx, page, errors, calls } = await openApp(browser, base, seedLegs);
+    await startHit(page, "w-legs-1");
+    await gotoMoveSafe(page);
+    await page.locator(".set-row [data-act=log]").first().click();
+    await new Promise((r) => setTimeout(r, 250));
+    await page.clock.runFor(500);
+    await new Promise((r) => setTimeout(r, 250));
+    assert.equal(await restText(page), "0:20", "rest is 20s");
+    assert.equal(named(calls, "scheduleRestAlert").length, 0, "no push scheduled for <=20s rest");
+    await ctx.close();
+
+    globalThis.__REST_FAIL = true;
+    const b = await openApp(browser, base, seedLegs);
+    globalThis.__REST_FAIL = false;
+    await startHit(b.page, "w-legs-1");
+    await b.page.locator(".set-row [data-act=log]").first().click();
+    await new Promise((r) => setTimeout(r, 250));
+    await b.page.clock.runFor(500);
+    await new Promise((r) => setTimeout(r, 250));
+    assert.equal(await restText(b.page), "1:30", "timer runs while push scheduling fails");
+    await b.page.clock.runFor(71000);
+    await new Promise((r) => setTimeout(r, 250));
+    assert.equal(await pips(b.page), 3, "pips still play when push endpoints fail");
+    await b.page.click("[data-act=rest-skip]").catch(() => {});
+    await b.page.clock.runFor(500);
+    await new Promise((r) => setTimeout(r, 250));
+    assert.equal(b.errors.length, 0, b.errors.join("; "));
+    await b.ctx.close();
   });
 
   await browser.close();

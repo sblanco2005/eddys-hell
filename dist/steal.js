@@ -1700,7 +1700,7 @@
       src.start(0);
     } catch (_) {}
   }
-  /** p31b: three short sine pips (~120 ms each, ~12 ms attack, exponential decay, no clicks), peak gain 0.18.
+  /** p32: three loud triangle pips at 1245 Hz (~120 ms each, ~12 ms attack, exponential decay, no clicks), peak gain 0.9.
    *  All three are scheduled up front in one call (t0, t0 + 0.19 s, t0 + 0.38 s) so they stay tight. */
   function playRestPip() {
     try {
@@ -1714,10 +1714,10 @@
             const ts = t0 + i * 0.19;
             const osc = ctx.createOscillator();
             const g = ctx.createGain();
-            osc.type = "sine";
-            osc.frequency.setValueAtTime(784, ts);
+            osc.type = "triangle";
+            osc.frequency.setValueAtTime(1245, ts);
             g.gain.setValueAtTime(0.0001, ts);
-            g.gain.exponentialRampToValueAtTime(0.18, ts + 0.012);
+            g.gain.exponentialRampToValueAtTime(0.9, ts + 0.012);
             g.gain.exponentialRampToValueAtTime(0.0001, ts + 0.13);
             osc.connect(g);
             g.connect(ctx.destination);
@@ -1729,6 +1729,118 @@
       if (ctx.state === "suspended") ctx.resume().then(go).catch(() => {});
       else go();
     } catch (_) {}
+  }
+
+  // ——— p32: locked-phone 20s rest alert (Cloud Tasks → Web Push), fire-and-forget ———
+  // Schedules a push for until-20s when a rest > 20 s starts. If the app is still visible
+  // at ~24 s left, cancels it so only the in-app 3 pips play. If the phone is locked or the
+  // app is backgrounded, JS is suspended, no cancel runs, and the push reaches the lock screen.
+  let restPush = null; // { ref, id, until, scheduled, precancelled }
+  let restPushSeq = 0;
+  function restPushHost() {
+    try {
+      const h = String(location.hostname || "").toLowerCase();
+      if (h === "eddy-s-hell-beta.web.app" || h === "eddy-s-hell.web.app") return h;
+      if (window.__EH_REST_ALERT_HOST) return String(window.__EH_REST_ALERT_HOST);
+    } catch (_) {}
+    return null;
+  }
+  function nextRestPushSeq() {
+    restPushSeq = Math.max(restPushSeq + 1, Date.now());
+    return restPushSeq;
+  }
+  async function restPushToken() {
+    try {
+      if (window.__EH_REST_ALERT_TOKEN) return String(window.__EH_REST_ALERT_TOKEN);
+      const A = window.EddysHellAuth;
+      const h = A && A.getCloudHandle ? A.getCloudHandle() : null;
+      if (!h || !h.uid) return null;
+      const mod = await import("https://www.gstatic.com/firebasejs/10.14.1/firebase-auth.js");
+      const u = mod.getAuth().currentUser;
+      return u ? await u.getIdToken() : null;
+    } catch (_) {
+      return null;
+    }
+  }
+  function callRestPush(name, data) {
+    // Never awaited by UI code; failures (offline, signed out) are ignored.
+    try {
+      const host = restPushHost();
+      if (!host) return;
+      restPushToken()
+        .then((tok) => {
+          if (!tok) return null;
+          const ctl = typeof AbortController === "function" ? new AbortController() : null;
+          const timer = ctl ? setTimeout(() => ctl.abort(), 15000) : null;
+          return fetch("https://us-central1-eddy-s-hell.cloudfunctions.net/" + name, {
+            method: "POST",
+            headers: { "Content-Type": "application/json", Authorization: "Bearer " + tok },
+            body: JSON.stringify({ data: { ...data, host } }),
+            signal: ctl ? ctl.signal : undefined,
+            keepalive: true,
+          }).finally(() => timer && clearTimeout(timer));
+        })
+        .catch(() => {});
+    } catch (_) {}
+  }
+  function cancelRestPush() {
+    if (!restPush) return;
+    const id = restPush.id;
+    const wasScheduled = restPush.scheduled;
+    restPush = null;
+    if (wasScheduled) callRestPush("cancelRestAlert", { restId: id, seq: nextRestPushSeq() });
+  }
+  function scheduleRestPush() {
+    if (!S.rest) return cancelRestPush();
+    const left = (S.rest.until - Date.now()) / 1000;
+    if (left <= 22) {
+      // fireAt would be < 2 s away: nothing useful to schedule; drop any older alert
+      if (restPush && restPush.ref !== S.rest) cancelRestPush();
+      else if (restPush) restPush.ref = S.rest;
+      return;
+    }
+    if (restPush && restPush.ref === S.rest && restPush.until === S.rest.until) return;
+    const id = restPush && restPush.ref === S.rest ? restPush.id : "r" + Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
+    if (restPush && restPush.ref !== S.rest) restPush = null; // server replaces the prior task on schedule
+    restPush = { ref: S.rest, id, until: S.rest.until, scheduled: true, precancelled: false };
+    callRestPush("scheduleRestAlert", { untilMs: S.rest.until, restId: id, seq: nextRestPushSeq() });
+  }
+  function restPushAdjusted() {
+    if (!S.rest) return cancelRestPush();
+    if (!restPush || restPush.ref !== S.rest) return scheduleRestPush();
+    if (restPush.until === S.rest.until) return;
+    const left = (S.rest.until - Date.now()) / 1000;
+    if (left > 22) {
+      restPush.until = S.rest.until;
+      restPush.scheduled = true;
+      restPush.precancelled = false;
+      callRestPush("scheduleRestAlert", { untilMs: S.rest.until, restId: restPush.id, seq: nextRestPushSeq() });
+    } else restPush.until = S.rest.until;
+  }
+  /** Called every ticker pass (and after rest changes) to keep the server alert in sync. */
+  function syncRestPush(left) {
+    if (!S.active) return cancelRestPush();
+    if (!S.rest) return cancelRestPush();
+    if (!restPush || restPush.ref !== S.rest) {
+      // rest started or replaced through a path that didn't call scheduleRestPush
+      if (restPush && restPush.ref !== S.rest) {
+        // replaced: scheduleRestPush below replaces server task
+      }
+      scheduleRestPush();
+    } else if (restPush.until !== S.rest.until) restPushAdjusted();
+    if (
+      restPush &&
+      restPush.scheduled &&
+      !restPush.precancelled &&
+      left <= 24 &&
+      left > 2 &&
+      typeof document !== "undefined" &&
+      document.visibilityState === "visible"
+    ) {
+      restPush.precancelled = true;
+      restPush.scheduled = false;
+      callRestPush("cancelRestAlert", { restId: restPush.id, seq: nextRestPushSeq() });
+    }
   }
   /** Arm the 20s warning only if this countdown starts above 20 s. */
   function armRestWarn() {
@@ -1774,6 +1886,7 @@
   function startTicker() {
     if (ticker) return;
     ticker = setInterval(() => {
+      if (!S.active) cancelRestPush();
       if (!S.active || S.view !== "session" || tab !== "mine") return;
       const el = $("sess-clock");
       if (el) el.textContent = fmtDur(Date.now() - new Date(S.active.startedAt).getTime());
@@ -1781,9 +1894,11 @@
       if (S.rest && r) {
         const left = Math.ceil((S.rest.until - Date.now()) / 1000);
         if (left > 0) checkRestWarn(left);
+        if (left > 0) syncRestPush(left);
         if (left <= 0) {
           S.rest = null;
           restWarn = null;
+          cancelRestPush();
           try {
             if (navigator.vibrate) navigator.vibrate([200, 100, 200]);
           } catch (_) {}
@@ -2230,6 +2345,7 @@
       S.sessIdx = r1 ? r1.start : p;
     }
     S.rest = null;
+    cancelRestPush();
     persistActive();
     render();
     window.scrollTo(0, 0);
@@ -2325,6 +2441,7 @@
   async function sendRoutineOnly(sess, routine, note) {
     S.active = null;
     S.rest = null;
+    cancelRestPush();
     S.finishBusy = false;
     S.view = "list";
     persistActive();
@@ -2387,6 +2504,7 @@
       // Nothing logged — don't create an empty history entry or bump "last done".
       S.active = null;
       S.rest = null;
+      cancelRestPush();
       S.view = "list";
       persistActive();
       render();
@@ -2444,6 +2562,7 @@
     S.sessions = [...S.sessions.filter((x) => x.id !== sess.id), sess];
     S.active = null;
     S.rest = null;
+    cancelRestPush();
     S.view = "list";
     persistActive();
     render();
@@ -2747,6 +2866,7 @@
           const wid = S.active.workoutId;
           S.active = null;
           S.rest = null;
+          cancelRestPush();
           S.finishOpen = false;
           S.finishBusy = false;
           S.finishNote = "";
@@ -2881,6 +3001,7 @@
           const nx = r && ssNext(exs, r);
           S.sessIdx = nx ? nx.i : r ? r.start : i;
           S.rest = null;
+          cancelRestPush();
           persistActive();
           rerenderKeep();
           toast(`Superset ${r ? r.letter : ""}: ${exs.slice(r.start, r.end + 1).map((e) => e.name).join(" + ")}`, "ok");
@@ -2894,6 +3015,7 @@
           sess.ssEdited = true;
           S.sessIdx = Math.min(Math.max(S.sessIdx, r.start), r.end);
           S.rest = null;
+          cancelRestPush();
           break;
         }
         case "bar":
@@ -2939,6 +3061,7 @@
             S.rest = roundDone && rs > 0 ? { until: Date.now() + rs * 1000 } : !roundDone && rm > 0 && l.done ? { until: Date.now() + rm * 1000 } : null;
           } else if (l.done && (ex.restSeconds ?? 60) > 0) S.rest = { until: Date.now() + (ex.restSeconds ?? 60) * 1000 };
           armRestWarn();
+          scheduleRestPush();
           if (l.done) {
             // carry weight/reps forward to the next untouched set
             const nx = ex.logs.find((x) => x.set === l.set + 1);
@@ -2953,10 +3076,12 @@
           unlockRestAudio();
           if (S.rest) S.rest.until += 15000;
           restWarnAdjusted();
+          restPushAdjusted();
           break;
         case "rest-skip":
           S.rest = null;
           restWarn = null;
+          cancelRestPush();
           break;
         default:
           return false;
@@ -3511,6 +3636,7 @@
     }
     sess.exercises = exs;
     S.rest = null;
+    cancelRestPush();
     const scope = r.scope === "routine" ? "routine" : "today";
     S.repl = null;
     if (sess.draft && Array.isArray(sess.draft.exercises)) {
@@ -4544,6 +4670,7 @@
       if (la.mode === "active") {
         S.active = null;
         S.rest = null;
+        cancelRestPush();
         S.finishOpen = false;
         persistActive();
       }
@@ -4622,6 +4749,7 @@
           unlockRestAudio();
           S.rest = sx.round <= n && rr > 0 ? { until: Date.now() + rr * 1000 } : null;
           armRestWarn();
+          scheduleRestPush();
           if (S.rest) startTicker();
           persistActive();
           rerenderKeep();
@@ -4638,6 +4766,7 @@
           unlockRestAudio();
           S.rest = { until: Date.now() + (Number(el.dataset.s) || 60) * 1000 };
           armRestWarn();
+          scheduleRestPush();
           startTicker();
           rerenderKeep();
           return true;
