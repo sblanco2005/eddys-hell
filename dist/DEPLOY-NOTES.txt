@@ -593,3 +593,14 @@ Passkeys are per-domain: register Face ID separately on prod.
   - Automated regression suite added in tests/workout-sync.test.mjs (16/16 pass on local, beta, and prod).
 - Beta release: 85d89519d1dcb6a2 (eddy-s-hell-beta). Prod release: b2f759d6d08bc646 (eddy-s-hell). Rollback version: 9e15948527aee786.
 - Hosting only — no functions/rules/data changes.
+
+## 2026-12-27 ~8:00 AM AST — p31 soft 20-second rest heads-up pip (build 20261227-steal-p31-restbeep20-beta, BETA ONLY)
+- Santi asked (Dec 27, 7:42 AM AST): small, non-disruptive beep when the rest counter gets to 20 seconds left, while listening to music. Beta only.
+- Rest countdown (Mine session logger + Log-after rest / circuit round rest): one short soft sine pip (784 Hz, ~12 ms attack, ~130 ms decay, peak gain 0.09) at 20 s left.
+  - Web Audio only (no <audio>/MediaSession); navigator.audioSession.type = "ambient" when supported so iOS mixes with music.
+  - AudioContext unlocked on the tap that logs a set / starts a rest / adds time.
+  - Fires once per countdown, only if it started above 20 s, only while > 2 s remain; +15s back above 20 s re-arms; skip / moving on / finishing cancels.
+  - End-of-rest behavior unchanged (vibration + "Go").
+- Tests: tests/rest-beep20.test.mjs 8/8 (local + deployed beta, fake Firestore only) + tests/workout-sync.test.mjs 16/16 (local + deployed beta).
+- Beta release: c3901022dd7c07f1 (eddy-s-hell-beta). Previous beta release 85d89519d1dcb6a2.
+- Prod untouched (still 20261224-steal-p30-syncmerge).

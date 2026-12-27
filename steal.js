@@ -1674,6 +1674,98 @@
     Store.writeLocal("active", S.active ? { ...S.active, _idx: S.sessIdx } : null);
   }
 
+  // ——— p31: soft 20-second heads-up pip on the rest countdown ———
+  // Web Audio only (never <audio>/MediaSession), so it mixes with Spotify / Apple Music.
+  // On iOS, audioSession "ambient" asks Safari to mix instead of interrupting other audio.
+  let restAudio = null;
+  let restWarn = null; // { ref, until, armed, fired } for the current S.rest countdown
+  function setAmbientSession() {
+    try {
+      if (navigator.audioSession && navigator.audioSession.type !== "ambient") navigator.audioSession.type = "ambient";
+    } catch (_) {}
+  }
+  /** Call from a user gesture (logging a set, starting a rest) so iOS lets the pip play later. */
+  function unlockRestAudio() {
+    try {
+      setAmbientSession();
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (!AC) return;
+      if (!restAudio) restAudio = new AC();
+      if (restAudio.state === "suspended") restAudio.resume().catch(() => {});
+      // silent one-sample buffer inside the gesture fully unlocks iOS audio
+      const buf = restAudio.createBuffer(1, 1, 22050);
+      const src = restAudio.createBufferSource();
+      src.buffer = buf;
+      src.connect(restAudio.destination);
+      src.start(0);
+    } catch (_) {}
+  }
+  /** Short, quiet sine pip: ~12 ms attack, ~130 ms exponential decay (no clicks), peak gain 0.09. */
+  function playRestPip() {
+    try {
+      setAmbientSession();
+      const ctx = restAudio;
+      if (!ctx) return;
+      const go = () => {
+        try {
+          const t0 = ctx.currentTime;
+          const osc = ctx.createOscillator();
+          const g = ctx.createGain();
+          osc.type = "sine";
+          osc.frequency.setValueAtTime(784, t0);
+          g.gain.setValueAtTime(0.0001, t0);
+          g.gain.exponentialRampToValueAtTime(0.09, t0 + 0.012);
+          g.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.14);
+          osc.connect(g);
+          g.connect(ctx.destination);
+          osc.start(t0);
+          osc.stop(t0 + 0.16);
+        } catch (_) {}
+      };
+      if (ctx.state === "suspended") ctx.resume().then(go).catch(() => {});
+      else go();
+    } catch (_) {}
+  }
+  /** Arm the 20s warning only if this countdown starts above 20 s. */
+  function armRestWarn() {
+    if (!S.rest) {
+      restWarn = null;
+      return;
+    }
+    if (restWarn && restWarn.ref === S.rest) return restWarnAdjusted(); // same countdown continues
+    const left = (S.rest.until - Date.now()) / 1000;
+    restWarn = { ref: S.rest, until: S.rest.until, armed: left > 20.05, fired: false };
+  }
+  /** +15s (or any change of the end time): re-arm if remaining is back above 20 s. */
+  function restWarnAdjusted() {
+    if (!S.rest) {
+      restWarn = null;
+      return;
+    }
+    if (!restWarn || restWarn.ref !== S.rest) return armRestWarn();
+    if (restWarn.until !== S.rest.until) {
+      restWarn.until = S.rest.until;
+      if ((S.rest.until - Date.now()) / 1000 > 20) {
+        restWarn.armed = true;
+        restWarn.fired = false;
+      }
+    }
+  }
+  /** Fire once when remaining crosses <= 20 s (and > 2 s, so a late wake-up near 0 never beeps). */
+  function checkRestWarn(left) {
+    if (!S.rest) {
+      restWarn = null;
+      return;
+    }
+    if (!restWarn || restWarn.ref !== S.rest) armRestWarn();
+    else if (restWarn.until !== S.rest.until) restWarnAdjusted();
+    if (restWarn && restWarn.armed && !restWarn.fired && left <= 20 && left > 2) {
+      restWarn.fired = true;
+      restWarn.armed = false;
+      playRestPip();
+    }
+  }
+
   let ticker = null;
   function startTicker() {
     if (ticker) return;
@@ -1684,8 +1776,10 @@
       const r = $("rest-left");
       if (S.rest && r) {
         const left = Math.ceil((S.rest.until - Date.now()) / 1000);
+        if (left > 0) checkRestWarn(left);
         if (left <= 0) {
           S.rest = null;
+          restWarn = null;
           try {
             if (navigator.vibrate) navigator.vibrate([200, 100, 200]);
           } catch (_) {}
@@ -2814,6 +2908,7 @@
           break;
         }
         case "log": {
+          unlockRestAudio();
           const ex = (el.dataset.ex && sess.exercises.find((e) => e.id === el.dataset.ex)) || sessEx();
           const l = ex.logs.find((x) => x.set === Number(el.dataset.set));
           if (!l) return true;
@@ -2839,6 +2934,7 @@
             const rm = sess.structure && Number(sess.structure.restBetweenMoves) > 0 ? Number(sess.structure.restBetweenMoves) : 0;
             S.rest = roundDone && rs > 0 ? { until: Date.now() + rs * 1000 } : !roundDone && rm > 0 && l.done ? { until: Date.now() + rm * 1000 } : null;
           } else if (l.done && (ex.restSeconds ?? 60) > 0) S.rest = { until: Date.now() + (ex.restSeconds ?? 60) * 1000 };
+          armRestWarn();
           if (l.done) {
             // carry weight/reps forward to the next untouched set
             const nx = ex.logs.find((x) => x.set === l.set + 1);
@@ -2850,10 +2946,13 @@
           break;
         }
         case "rest-add":
+          unlockRestAudio();
           if (S.rest) S.rest.until += 15000;
+          restWarnAdjusted();
           break;
         case "rest-skip":
           S.rest = null;
+          restWarn = null;
           break;
         default:
           return false;
@@ -4516,7 +4615,9 @@
           const n = sx.structure.rounds;
           sx.round = Math.min(n + 1, (sx.round || 1) + 1);
           const rr = Number(sx.structure.restBetweenRounds) || 0;
+          unlockRestAudio();
           S.rest = sx.round <= n && rr > 0 ? { until: Date.now() + rr * 1000 } : null;
+          armRestWarn();
           if (S.rest) startTicker();
           persistActive();
           rerenderKeep();
@@ -4530,7 +4631,9 @@
           }
           return true;
         case "la-rest":
+          unlockRestAudio();
           S.rest = { until: Date.now() + (Number(el.dataset.s) || 60) * 1000 };
+          armRestWarn();
           startTicker();
           rerenderKeep();
           return true;
