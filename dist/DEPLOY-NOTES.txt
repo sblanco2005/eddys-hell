@@ -621,3 +621,9 @@ Passkeys are per-domain: register Face ID separately on prod.
   - sw.js: tapping the rest alert focuses the open app without reloading the workout.
 - Beta hosting release: b9029abc505d257e. Tests: rest-beep20 13/13 and workout-sync 16/16, local + deployed beta. Cloud Tasks dispatch to deliverRestAlert verified with a nonexistent test uid (no push sent).
 - Hosting deployed to beta only. Prod hosting untouched (20261227-steal-p31-restbeep20). No rules/data/weekly-pick/tracker changes.
+
+## 2026-12-28 ~7:30 PM AST — promote p32 louder 3-pip warning + lock-screen rest push to prod (build 20261228-steal-p32-loudbeep-push)
+- Santi after testing beta (Dec 28, 7:29 PM AST): "Push it to prod pls it works".
+- Same code as beta-tested 547676c; only the build tag changes. Shared functions scheduleRestAlert / cancelRestAlert / deliverRestAlert already allow eddy-s-hell.web.app; no functions redeployed.
+- Prod rollback version: 443d218dc73fc0ca. Hosting only — no rules/data/weekly-pick/tracker changes.
+- Prod release: 574375f465cf55ed (eddy-s-hell). Deployed prod tests: rest-beep20 13/13, workout-sync 16/16 (mocked push calls, no real push). Beta remains on the same code with build 20261227-steal-p32-loudbeep-push-beta.
