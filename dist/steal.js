@@ -688,6 +688,60 @@
     const id = ytId(ex.formUrl);
     return id ? { videoId: id, start: ex.startSeconds || 0 } : null;
   }
+
+  // ——— p33: How to — external exercise demonstration, without changing workout data ———
+  const howKey = (s) => String(s || "").toLowerCase().normalize("NFKD").replace(/[\u0300-\u036f]/g, "")
+    .replace(/\bdb\b/g, "dumbbell").replace(/\bbb\b/g, "barbell").replace(/\bkb\b/g, "kettlebell")
+    .replace(/\brdl\b/g, "romanian deadlift").replace(/\b(pull|chin|push)[ -]+ups?\b/g, "$1up")
+    .replace(/[^a-z0-9]+/g, " ").trim();
+  const HOW = new Map();
+  {
+    const H = D.HOWTO || { byId: {}, aliases: {}, direct: {} };
+    const urlByLib = (id) => Object.prototype.hasOwnProperty.call(H.byId, id) ? H.byId[id] : "";
+    for (const m of D.LIB) {
+      const k = howKey(m.name);
+      if (!HOW.has(k)) HOW.set(k, urlByLib(m.id));
+    }
+    for (const [name, id] of Object.entries(H.aliases)) {
+      if (!HOW.get(howKey(name))) HOW.set(howKey(name), urlByLib(id));
+    }
+    for (const [name, url] of Object.entries(H.direct)) HOW.set(howKey(name), url);
+  }
+  function howToFor(ex) {
+    ex = ex || {};
+    const name = String(ex.name || "").trim();
+    const k = howKey(name);
+    const H = D.HOWTO || { byId: {} };
+    let url = k ? HOW.get(k) || "" : "";
+    if (!url && /\([^)]*\)\s*$/.test(name)) url = HOW.get(howKey(name.replace(/\s*\([^)]*\)\s*$/, ""))) || "";
+    if (ex.libId && LIB_BY_ID.has(ex.libId) && howKey(LIB_BY_ID.get(ex.libId).name) === k && Object.prototype.hasOwnProperty.call(H.byId, ex.libId)) url = H.byId[ex.libId];
+    if (!url && ex.libId && Object.prototype.hasOwnProperty.call(H.byId, ex.libId)) {
+      const m = LIB_BY_ID.get(ex.libId);
+      const equip = /\b(dumbbell|barbell|kettlebell|cable|machine|smith|band)\b/g;
+      const bare = (s) => howKey(s).replace(equip, " ").replace(/\s+/g, " ").trim();
+      if (!name || (m && bare(m.name) === bare(name))) url = H.byId[ex.libId];
+    }
+    if (url) return { url, source: url.includes("musclewiki.com") ? "musclewiki" : "jefit" };
+    return { url: "https://www.jefit.com/exercises" + (name ? "?search=" + encodeURIComponent(name) : ""), source: "search" };
+  }
+  function howToControls(ex) {
+    const h = howToFor(ex);
+    const name = String((ex && ex.name) || "this exercise");
+    const site = h.source === "musclewiki" ? "MuscleWiki" : h.source === "search" ? "Jefit exercise directory" : "Jefit";
+    let html = '<a class="ex-howto" href="' + esc(h.url) + '" target="_blank" rel="noopener noreferrer" aria-label="' +
+      esc("How to do " + name + " — " + site + " (opens in a new tab)") + '">' +
+      '<span aria-hidden="true">ⓘ</span> How to <span aria-hidden="true">↗</span></a>';
+    // Keep a distinct saved form video accessible alongside the existing library demo.
+    const saved = String((ex && ex.formUrl) || "").trim();
+    if (/^https?:\/\//i.test(saved)) {
+      const clip = clipFor(ex);
+      if (!clip || ytId(saved) !== clip.videoId) {
+        html += '<a class="ex-howto ex-howto-video" href="' + esc(saved) + '" target="_blank" rel="noopener noreferrer">▶ Saved form video</a>';
+      }
+    }
+    return '<div class="ex-howto-row">' + html + "</div>";
+  }
+
   function ytId(url) {
     const m = String(url || "").match(/(?:youtube\.com\/(?:watch\?v=|shorts\/|embed\/|live\/)|youtu\.be\/)([A-Za-z0-9_-]{11})/);
     return m ? m[1] : null;
@@ -883,6 +937,7 @@
             <button type="button" class="ex-x" data-act="rm-ex" data-ex="${esc(ex.id)}" aria-label="Remove move">×</button>
           </div>
         </div>
+        ${howToControls(ex)}
         ${(() => {
           const dup = S.draft && dupOf(ex, S.draft.exercises.slice(0, i), ex.id);
           return dup ? `<p class="ex-dup" role="note">⚠ Same move as #${dup.i + 1} ${esc(dup.ex.name)}. Remove one, or Replace this with a different move.</p>` : "";
@@ -2045,6 +2100,7 @@
             <div class="ss-mhead"><span class="ss-tag">${lb.label}</span>
               <button type="button" class="ss-name" data-act="ss-focus" data-i="${i}">${esc(m.name)}</button>
               <button type="button" class="ex-swap" data-act="repl-open" data-ctx="sess" data-ex="${esc(m.id)}" aria-label="Replace ${esc(m.name)}">⇄</button></div>
+            ${howToControls(m)}
             ${m.swappedFrom ? `<p class="hint sess-swapped">Swapped from ${esc(m.swappedFrom)}</p>` : ""}
             ${equipHtml(m)}
             <ul class="set-list">${rowsFor(m, nextUp)}</ul></section>`;
@@ -2093,6 +2149,7 @@
         <p class="steal-kicker">${labels.get(ex.id) ? `<span class="ss-tag" style="--ss:${labels.get(ex.id).color}">${labels.get(ex.id).label}</span> ` : ""}${idx + 1} of ${exs.length} · ${esc(ex.muscle || "")}</p>
         <div class="sess-move-row"><h3 class="sess-move">${esc(ex.name)}</h3>
           <button type="button" class="ex-swap" data-act="repl-open" data-ctx="sess" data-ex="${esc(ex.id)}" aria-label="Replace ${esc(ex.name)}">⇄ Replace</button></div>
+        ${run ? "" : howToControls(ex)}
         ${ex.swappedFrom ? `<p class="hint sess-swapped">Swapped from ${esc(ex.swappedFrom)}</p>` : ""}
         ${lastTxt ? `<p class="hint sess-last">Last time: ${esc(lastTxt)}</p>` : ""}
         <input class="ex-setup" data-sf="setup" value="${esc(ex.setup || "")}" placeholder="${kind === "lift" ? "Cable 4 · bench 30°" : "Damper · fan · note"}" aria-label="Setup note" />
@@ -3297,7 +3354,7 @@
               : "";
         return bh + `<li><span class="fin-move">${m.ssLabel ? `<span class="ss-tag">${esc(m.ssLabel)}</span> ` : ""}${esc(m.name)}</span>
           <span class="mono fin-sets">${tgt}${wt} · ${m.restSec}s rest</span>
-          ${m.note ? `<span class="fin-sets plan-setup">${esc(m.note)}</span>` : ""}</li>`;
+          ${m.note ? `<span class="fin-sets plan-setup">${esc(m.note)}</span>` : ""}${howToControls((src.exercises || [])[mi] && src.exercises[mi].name === m.name ? src.exercises[mi] : { name: m.name })}</li>`;
       })
       .join("");
     return `
@@ -4420,16 +4477,16 @@
             const first = i === 0 || exs[i - 1].blockId !== e.blockId;
             const k = exs.slice(0, i + 1).filter((x) => x.blockId === e.blockId).length;
             const r = e.restSeconds ?? 0;
-            return `${first ? `<li class="la-blk-head">${esc(blockHead(sess.blocks[bi], bi))}</li>` : ""}<li class="la-plan-item"><span class="la-plan-n mono">${k}</span><div class="la-plan-body"><p class="la-plan-name">${esc(e.name)}</p>
+            return `${first ? `<li class="la-blk-head">${esc(blockHead(sess.blocks[bi], bi))}</li>` : ""}<li class="la-plan-item"><span class="la-plan-n mono">${k}</span><div class="la-plan-body"><p class="la-plan-name">${esc(e.name)}</p>${howToControls(e)}
               <p class="la-plan-meta mono">${esc(e.reps || "")}</p><input class="ex-setup la-setup" data-sf="setup" data-ex="${esc(e.id)}" value="${esc(e.setup || "")}" placeholder="Setup · damper · note" aria-label="Setup note for ${esc(e.name)}" /></div>
               ${r > 0 ? `<button type="button" class="btn ghost btn-sm" data-act="la-rest" data-s="${r}">Rest ${r}s</button>` : ""}</li>`;
           }
-          if (circ) return `<li class="la-plan-item"><span class="la-plan-n mono">${i + 1}</span><div class="la-plan-body"><p class="la-plan-name">${esc(e.name)}</p>
+          if (circ) return `<li class="la-plan-item"><span class="la-plan-n mono">${i + 1}</span><div class="la-plan-body"><p class="la-plan-name">${esc(e.name)}</p>${howToControls(e)}
               <p class="la-plan-meta mono">${esc(e.reps || "")}</p><input class="ex-setup la-setup" data-sf="setup" data-ex="${esc(e.id)}" value="${esc(e.setup || "")}" placeholder="Setup · damper · note" aria-label="Setup note for ${esc(e.name)}" /></div></li>`;
           const n = e.logs ? e.logs.length : Number(e.sets) || 1;
           const r = e.restSeconds ?? 60;
           return `<li class="la-plan-item"><span class="la-plan-n mono">${i + 1}</span><div class="la-plan-body">
-              <p class="la-plan-name">${esc(e.name)}</p>
+              <p class="la-plan-name">${esc(e.name)}</p>${howToControls(e)}
               <p class="la-plan-meta mono">${n} × ${esc(e.reps || "")}${r > 0 ? ` · ${r}s rest` : ""}</p>
               <input class="ex-setup la-setup" data-sf="setup" data-ex="${esc(e.id)}" value="${esc(e.setup || "")}" placeholder="Setup · damper · note" aria-label="Setup note for ${esc(e.name)}" /></div>
               ${r > 0 ? `<button type="button" class="btn ghost btn-sm" data-act="la-rest" data-s="${r}">Rest ${r}s</button>` : ""}</li>`;
@@ -4891,6 +4948,7 @@
                   <span class="blk-move-name">${esc(e.name)}<small>${esc(e.muscle || "")}${e.equipment ? " · " + esc(e.equipment) : ""}</small></span>
                   <div class="ex-move"><button type="button" data-act="blk-mv" data-dir="-1" data-ex="${esc(e.id)}" ${k === 0 ? "disabled" : ""} aria-label="Move up">↑</button><button type="button" data-act="blk-mv" data-dir="1" data-ex="${esc(e.id)}" ${k >= ms.length - 1 ? "disabled" : ""} aria-label="Move down">↓</button></div>
                   <button type="button" class="ex-x" data-act="rm-ex" data-ex="${esc(e.id)}" aria-label="Remove ${esc(e.name)}">×</button></div>
+                ${howToControls(e)}
                 <div class="blk-move-fields">
                   <label class="blk-fld"><span class="ex-lbl">${e.muscle === "cardio" ? "Target" : "Reps / target"}</span><input class="ex-reps mono" data-field="reps" data-ex="${esc(e.id)}" value="${esc(e.reps || "")}" placeholder="500m · 15 · 20 cal" aria-label="Target for ${esc(e.name)}" /></label>
                   <label class="blk-fld grow"><span class="ex-lbl">Setup</span><input class="ex-setup" data-field="setup" data-ex="${esc(e.id)}" value="${esc(e.setup || "")}" placeholder="damper 6 · 20 lb ball" aria-label="Setup for ${esc(e.name)}" /></label>

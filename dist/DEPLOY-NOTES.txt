@@ -627,3 +627,11 @@ Passkeys are per-domain: register Face ID separately on prod.
 - Same code as beta-tested 547676c; only the build tag changes. Shared functions scheduleRestAlert / cancelRestAlert / deliverRestAlert already allow eddy-s-hell.web.app; no functions redeployed.
 - Prod rollback version: 443d218dc73fc0ca. Hosting only — no rules/data/weekly-pick/tracker changes.
 - Prod release: 574375f465cf55ed (eddy-s-hell). Deployed prod tests: rest-beep20 13/13, workout-sync 16/16 (mocked push calls, no real push). Beta remains on the same code with build 20261227-steal-p32-loudbeep-push-beta.
+
+## 2026-12-28 ~7:46 PM AST — p33 per-exercise How to demos (build 20261228-steal-p33-howto-beta, BETA ONLY)
+- Santi (Dec 28, 7:37 PM AST): "I need something i can select on eaxh exercise to check how to do / It maybe jetfit is better".
+- Added a 44px How to link to each exercise in the routine editor, block editor, active Hit it session (including each superset member), Log after session, and Send plan preview. Opens Jefit in a new tab; existing YouTube demos and saved form videos remain available.
+- Mapping lives in steal-data.js and is resolved at render time. Assault runner intervals falls back to MuscleWiki; other unmapped and custom exercises open Jefit's exercise directory.
+- Beta hosting release: 0a8b6661db716b67 (eddy-s-hell-beta). Previous beta release b9029abc505d257e.
+- Tests, local + deployed beta: exercise-howto 4/4, rest-beep20 13/13, workout-sync 16/16.
+- Hosting only — no functions/rules/Firestore/weekly-pick changes. Prod untouched (20261228-steal-p32-loudbeep-push, release 574375f465cf55ed).
