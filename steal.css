@@ -668,3 +668,19 @@ body:not(.has-bnav) .save-bar { bottom: 0; padding-bottom: calc(10px + var(--saf
 .ex-howto:active { background: rgba(255, 77, 46, 0.24); }
 .ex-howto:focus-visible { outline: 2px solid var(--text, #fff); outline-offset: 3px; }
 .ex-howto-video { border-color: var(--border); background: transparent; color: var(--text-dim); font-size: 0.85rem; font-weight: 600; }
+
+/* p34: inline demonstration panels */
+.ex-howto-wrap { width: 100%; min-width: 0; }
+.ex-howto[aria-expanded="true"] { background: rgba(255, 77, 46, 0.24); }
+.ex-howto-panel {
+  box-sizing: border-box; width: 100%; max-width: 100%; min-width: 0;
+  padding: 8px; border: 1px solid var(--border); border-radius: 10px;
+  background: var(--bg-elev, var(--bg-card));
+}
+.ex-howto-panel[hidden] { display: none; }
+.ex-howto-media { display: block; width: 100%; max-width: 100%; aspect-ratio: 16 / 10; max-height: 420px; border: 0; border-radius: 6px; }
+img.ex-howto-media, video.ex-howto-media { height: auto; object-fit: contain; background: #fff; }
+iframe.ex-howto-media { aspect-ratio: 16 / 9; background: #000; }
+.ex-howto-links { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 4px 16px; margin-top: 4px; }
+.ex-howto-external { display: inline-flex; align-items: center; min-height: 36px; padding: 4px 6px; color: var(--text-dim); font-size: 0.82rem; text-decoration: underline; }
+.ex-howto-empty { margin: 8px 0; color: var(--text-dim); font-size: 0.9rem; }

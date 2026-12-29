@@ -724,22 +724,117 @@
     if (url) return { url, source: url.includes("musclewiki.com") ? "musclewiki" : "jefit" };
     return { url: "https://www.jefit.com/exercises" + (name ? "?search=" + encodeURIComponent(name) : ""), source: "search" };
   }
-  function howToControls(ex) {
+
+  // p34: expanded panels exist only in memory. Media is created only while expanded.
+  const howOpen = new Set();
+  const howPanels = new Map();
+  function howYouTube(ex) {
+    const saved = ytId(ex.formUrl);
+    if (saved) return { type: "youtube", videoId: saved, start: Number(ex.startSeconds) || 0 };
+    const m = (ex.libId && LIB_BY_ID.get(ex.libId)) || LIB_BY_NAME.get(String(ex.name || "").toLowerCase());
+    if (m && m.videoId) return { type: "youtube", videoId: m.videoId, start: Number(m.start) || 0 };
+    const h = D.HOWTO || {};
+    for (const [name, id] of Object.entries(h.aliases || {})) {
+      if (howKey(name) === howKey(ex.name)) {
+        const alias = LIB_BY_ID.get(id);
+        if (alias && alias.videoId) return { type: "youtube", videoId: alias.videoId, start: Number(alias.start) || 0 };
+      }
+    }
+    return null;
+  }
+  function howMediaHtml(info, media) {
+    if (!media) return '<p class="ex-howto-empty">Open the exercise page to see the demonstration.</p>';
+    if (media.type === "youtube") {
+      const id = encodeURIComponent(media.videoId);
+      const src = "https://www.youtube-nocookie.com/embed/" + id + "?start=" + encodeURIComponent(media.start || 0) +
+        "&autoplay=1&mute=1&loop=1&playlist=" + id + "&playsinline=1&rel=0&modestbranding=1";
+      return '<iframe class="ex-howto-media" data-howto-media="youtube" src="' + esc(src) + '" title="' +
+        esc("How to do " + info.name) + '" allow="autoplay; encrypted-media; picture-in-picture; fullscreen" allowfullscreen></iframe>';
+    }
+    if (media.type === "video") {
+      return '<video class="ex-howto-media" data-howto-media="' + esc(media.source) + '" src="' + esc(media.url) +
+        '" muted loop playsinline autoplay preload="metadata" referrerpolicy="no-referrer" aria-label="' + esc("How to do " + info.name) + '"></video>';
+    }
+    return '<img class="ex-howto-media" data-howto-media="' + esc(media.source) + '" src="' + esc(media.url) +
+      '" loading="lazy" decoding="async" referrerpolicy="no-referrer" alt="' + esc("How to do " + info.name) + '">';
+  }
+  function howPanelHtml(info, failed) {
+    let choices = info.media.slice();
+    if (failed) {
+      const i = choices.findIndex(m => m.type !== "youtube" || failed.youtube);
+      if (failed.youtube) choices = [];
+      else if (i >= 0) choices.splice(i, 1);
+    }
+    const media = choices[0] || null;
+    let links = '<a class="ex-howto-external" href="' + esc(info.jefit) + '" target="_blank" rel="noopener noreferrer">Open on Jefit ↗</a>';
+    if (info.musclewiki) links += '<a class="ex-howto-external" href="' + esc(info.musclewiki) + '" target="_blank" rel="noopener noreferrer">Open on MuscleWiki ↗</a>';
+    return '<div class="ex-howto-content">' + howMediaHtml(info, media) + '</div><div class="ex-howto-links">' + links + '</div>';
+  }
+  function howButtonHtml(open) {
+    return '<span aria-hidden="true">ⓘ</span> How to <span class="ex-howto-arrow" aria-hidden="true">' + (open ? "▴" : "▾") + "</span>";
+  }
+  function howToControls(ex, context) {
+    ex = ex || {};
     const h = howToFor(ex);
-    const name = String((ex && ex.name) || "this exercise");
-    const site = h.source === "musclewiki" ? "MuscleWiki" : h.source === "search" ? "Jefit exercise directory" : "Jefit";
-    let html = '<a class="ex-howto" href="' + esc(h.url) + '" target="_blank" rel="noopener noreferrer" aria-label="' +
-      esc("How to do " + name + " — " + site + " (opens in a new tab)") + '">' +
-      '<span aria-hidden="true">ⓘ</span> How to <span aria-hidden="true">↗</span></a>';
+    const name = String(ex.name || "this exercise");
+    const ctx = context || (S.view + ":" + String(S.view === "edit" ? (S.draft && S.draft.id) || "" : (S.active && S.active.id) || ""));
+    const key = JSON.stringify([ctx, String(ex.id || ""), name, h.url]);
+    let hash = 2166136261;
+    for (let i = 0; i < key.length; i++) { hash ^= key.charCodeAt(i); hash = Math.imul(hash, 16777619); }
+    const id = "eh-howto-" + (hash >>> 0).toString(36);
+    const assets = (D.HOWTO && D.HOWTO.media) || {};
+    const asset = Object.prototype.hasOwnProperty.call(assets, h.url) ? assets[h.url] : "";
+    const media = [];
+    if (asset) media.push({ type: /\.(mp4|webm)(?:$|\?)/i.test(asset) ? "video" : "image", url: asset, source: "jefit" });
+    const yt = howYouTube(ex);
+    if (yt) {
+      // When the saved YouTube video differs from the library video, use its own timestamp only.
+      const m = (ex.libId && LIB_BY_ID.get(ex.libId)) || LIB_BY_NAME.get(String(ex.name || "").toLowerCase());
+      if (m && yt.videoId === m.videoId && ex.startSeconds == null) yt.start = Number(m.start) || 0;
+      media.push(yt);
+    }
+    const info = {
+      name, media,
+      jefit: h.source === "musclewiki" ? "https://www.jefit.com/exercises" + (ex.name ? "?search=" + encodeURIComponent(String(ex.name)) : "") : h.url,
+      musclewiki: h.source === "musclewiki" ? h.url : "",
+    };
+    howPanels.set(id, info);
+    const open = howOpen.has(id);
+    let html = '<button type="button" class="ex-howto" data-howto="' + id + '" aria-expanded="' + String(open) +
+      '" aria-controls="' + id + '" aria-label="' + esc("How to do " + name) + '">' + howButtonHtml(open) + "</button>";
     // Keep a distinct saved form video accessible alongside the existing library demo.
-    const saved = String((ex && ex.formUrl) || "").trim();
+    const saved = String(ex.formUrl || "").trim();
     if (/^https?:\/\//i.test(saved)) {
       const clip = clipFor(ex);
       if (!clip || ytId(saved) !== clip.videoId) {
         html += '<a class="ex-howto ex-howto-video" href="' + esc(saved) + '" target="_blank" rel="noopener noreferrer">▶ Saved form video</a>';
       }
     }
-    return '<div class="ex-howto-row">' + html + "</div>";
+    return '<div class="ex-howto-wrap"><div class="ex-howto-row">' + html + '</div><div class="ex-howto-panel" id="' + id +
+      '" role="region" aria-label="' + esc("How to do " + name) + '"' + (open ? "" : " hidden") + ">" +
+      (open ? howPanelHtml(info) : "") + "</div></div>";
+  }
+  function toggleHowTo(btn) {
+    const id = btn.dataset.howto;
+    const wrap = btn.closest(".ex-howto-wrap");
+    const panel = wrap && wrap.querySelector(".ex-howto-panel");
+    const info = howPanels.get(id);
+    if (!panel || !info) return;
+    const open = !howOpen.has(id);
+    if (open) howOpen.add(id); else howOpen.delete(id);
+    btn.setAttribute("aria-expanded", String(open));
+    btn.innerHTML = howButtonHtml(open);
+    panel.hidden = !open;
+    panel.innerHTML = open ? howPanelHtml(info) : "";
+  }
+  function onHowMediaError(e) {
+    const el = e.target;
+    if (!el || !el.matches || !el.matches(".ex-howto-media")) return;
+    const panel = el.closest(".ex-howto-panel");
+    if (!panel || panel.hidden) return;
+    const info = howPanels.get(panel.id);
+    if (!info) return;
+    panel.innerHTML = howPanelHtml(info, { youtube: el.dataset.howtoMedia === "youtube" });
   }
 
   function ytId(url) {
@@ -3354,7 +3449,7 @@
               : "";
         return bh + `<li><span class="fin-move">${m.ssLabel ? `<span class="ss-tag">${esc(m.ssLabel)}</span> ` : ""}${esc(m.name)}</span>
           <span class="mono fin-sets">${tgt}${wt} · ${m.restSec}s rest</span>
-          ${m.note ? `<span class="fin-sets plan-setup">${esc(m.note)}</span>` : ""}${howToControls((src.exercises || [])[mi] && src.exercises[mi].name === m.name ? src.exercises[mi] : { name: m.name })}</li>`;
+          ${m.note ? `<span class="fin-sets plan-setup">${esc(m.note)}</span>` : ""}${howToControls((src.exercises || [])[mi] && src.exercises[mi].name === m.name ? src.exercises[mi] : { name: m.name }, "plan:" + mi)}</li>`;
       })
       .join("");
     return `
@@ -3936,6 +4031,12 @@
     }
     const root = $("steal-root");
     if (!root || !root.contains(e.target)) return;
+    const howToggle = e.target.closest && e.target.closest("button[data-howto]");
+    if (howToggle) {
+      e.preventDefault();
+      toggleHowTo(howToggle);
+      return;
+    }
     const chip = e.target.closest("[data-gear]");
     if (chip) {
       toggleGear(chip.dataset.gear);
@@ -3964,6 +4065,7 @@
 
   function boot() {
     document.addEventListener("click", onClick);
+    document.addEventListener("error", onHowMediaError, true);
     // numeric inputs in Mine (see p11 below)
     const isNum = (t) => t && t.tagName === "INPUT" && /^(decimal|numeric)$/.test(t.getAttribute("inputmode") || "") && !!t.closest("#steal-root");
     // p11: tapping a number CLEARS it (old value shown dimmed as the placeholder) — no iOS caret/selection fiddling.

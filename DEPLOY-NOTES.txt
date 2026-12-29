@@ -635,3 +635,10 @@ Passkeys are per-domain: register Face ID separately on prod.
 - Beta hosting release: 0a8b6661db716b67 (eddy-s-hell-beta). Previous beta release b9029abc505d257e.
 - Tests, local + deployed beta: exercise-howto 4/4, rest-beep20 13/13, workout-sync 16/16.
 - Hosting only — no functions/rules/Firestore/weekly-pick changes. Prod untouched (20261228-steal-p32-loudbeep-push, release 574375f465cf55ed).
+
+## 2026-12-28 ~8:00 PM AST — p34 inline How to demos (build 20261228-steal-p34-howto-inline-beta, BETA ONLY)
+- Santi (Dec 28, 7:53 PM AST): "Thats good any way we can show it in an expandable section as opossed to an external link".
+- How to now toggles an inline panel under the exercise. Panels lazily show Jefit animated GIFs, then YouTube embeds if unavailable; every panel keeps a small Open on Jefit link. Collapsing removes the media. Expanded state is in memory only.
+- Beta hosting release: c41d9a98812fad62 (eddy-s-hell-beta). Previous beta release 0a8b6661db716b67.
+- Tests, local + deployed beta: exercise-howto 5/5, rest-beep20 13/13, workout-sync 16/16.
+- Hosting only — no functions/rules/Firestore/weekly-pick changes. Prod untouched (20261228-steal-p32-loudbeep-push, release 574375f465cf55ed).
