@@ -642,3 +642,10 @@ Passkeys are per-domain: register Face ID separately on prod.
 - Beta hosting release: c41d9a98812fad62 (eddy-s-hell-beta). Previous beta release 0a8b6661db716b67.
 - Tests, local + deployed beta: exercise-howto 5/5, rest-beep20 13/13, workout-sync 16/16.
 - Hosting only — no functions/rules/Firestore/weekly-pick changes. Prod untouched (20261228-steal-p32-loudbeep-push, release 574375f465cf55ed).
+
+## 2026-12-28 ~8:05 PM AST — promote p34 expandable inline How to demos to prod (build 20261228-steal-p34-howto-inline)
+- Santi after testing beta (Dec 28, 8:05 PM AST): "Perfect puah it to prod".
+- Same code as beta-tested a3a0f02; only the build tag changes.
+- Prod release: 0b258fa207dde16d (eddy-s-hell). Prod rollback version: 574375f465cf55ed.
+- All 24 deployed prod files match dist/. Prod tests: exercise-howto 5/5, rest-beep20 13/13, workout-sync 16/16 (fake data, intercepted pushes).
+- Hosting only — no functions/rules/Firestore/weekly-pick changes.
